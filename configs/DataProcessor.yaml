@@ -1,2 +1,5 @@
 compression_type: "zstd"
 compression_level: 15
+
+windows_sizes: 1.0
+patients_path: "local_dataset/patients.parquet"

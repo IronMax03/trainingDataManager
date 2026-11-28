@@ -1,4 +1,5 @@
 from typing_extensions import Tuple, List
+from Process import Preprocess, DefaultPreprocess
 from pathlib import Path
 import polars as pl
 
@@ -9,8 +10,11 @@ class DataProcessor:
     def __init__(self, config_name: str = "DataProcessor.yaml") -> None:
         conf = ConfigManager(config_name)
 
+        self.rootPath = conf.find_root()
         self.compression_type = conf["compression_type"]
         self.compression_level = conf["compression_level"]
+        self.window_size = conf["windows_sizes"]
+        self.patients_path = self.rootPath / conf["patients_path"]
 
 
     def _import_patients(self, root: Path) -> tuple[List[str], pl.DataFrame]:
@@ -109,3 +113,24 @@ class DataProcessor:
 
         for index, df in enumerate(signals):
             df.write_parquet(patientsPath / f"patient_{index}.parquet", compression=self.compression_type, compression_level=self.compression_level)
+
+    def preprocess(self, patientPath:str|Path, processingScript:Preprocess=DefaultPreprocess(), outputPath:str|Path="") -> Path:
+        """
+        Window one signal parquet and save it as .npy of shape (n_windows, n_channels, samples_per_window).
+        outputPath defaults to patientPath with a .npy suffix.
+        """
+        from numpy import stack as npStack
+        from numpy import save as npsave
+
+        df = pl.read_parquet(patientPath)
+        pid = df["record_id"][0].rsplit("_", 1)[0]
+        fs = pl.read_parquet(self.patients_path).filter(pl.col("id") == pid)["sampling_rate"][0]
+
+        windows = processingScript.process(df, fs, self.window_size)
+        size = int(fs * self.window_size)
+        channels = [c for c in windows.columns if c not in ("record_id", "file", "window")]
+        array = npStack([windows[c].list.to_array(size).to_numpy() for c in channels], axis=1)
+
+        outputPath = Path(outputPath) if outputPath else Path(patientPath).with_suffix(".npy")
+        npsave(outputPath, array)
+        return outputPath
