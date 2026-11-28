@@ -53,6 +53,9 @@ def test_load_edf_file(processor: DataProcessor, edf: Path):
     assert df["record_id"][0] == "chb01_0"
     assert df["file"][0] == edf.name
     assert df.height > 0
+    # chb01 has 23 channels, T8-P8 twice: both are kept
+    assert df.width == 2 + 23
+    assert {"T8-P8", "T8-P8-1"} <= set(df.columns)
 
 
 def test_load_edf_file_lazy(processor: DataProcessor, edf: Path):

@@ -60,7 +60,10 @@ class DataProcessor:
 
         rows = {"record_id": id, "file": path.name}
         for label, sig in zip(labels, signals):
-            rows.update({label: sig})
+            name, n = label, 1
+            while name in rows:   # CHB-MIT repeats labels (e.g. T8-P8); keep every channel
+                name, n = f"{label}-{n}", n + 1
+            rows.update({name: sig})
 
         readDataframe = pl.DataFrame(rows).lazy() if isLazy else pl.DataFrame(rows)
 
