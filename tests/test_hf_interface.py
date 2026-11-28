@@ -22,7 +22,7 @@ def interface(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> hf.Interface:
         find_root = staticmethod(lambda: tmp_path)
 
     monkeypatch.setattr(hf, "ConfigManager", lambda name: FakeConfig(CONFIG))
-    monkeypatch.setattr(hf, "dotenv_values", lambda path: {"HUGGINGFACE_READ_TOKEN": "hf_test"})
+    monkeypatch.setattr(hf, "dotenv_values", lambda path: {"HUGGINGFACE_READ_TOKEN": "hf_test", "HUGGINGFACE_READ_WRITE_TOKEN": "hf_write"})
     return hf.Interface()
 
 
@@ -51,6 +51,7 @@ def downloaded(root: Path) -> set[str]:
 
 def test_init_reads_token(interface: hf.Interface):
     assert interface.read_token == "hf_test"
+    assert interface.write_token == "hf_write"
     assert interface.config["HF_REPO_ADDRESS"] == "owner/dataset"
 
 
@@ -92,3 +93,46 @@ def test_download_file(interface: hf.Interface, monkeypatch: pytest.MonkeyPatch)
         "repo_type": "dataset",
         "token": "hf_test",
     }]
+
+
+@pytest.fixture
+def commits(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    """Fake HfApi.create_commit: records the call and the bytes of each uploaded file."""
+    commits = []
+
+    def fake_create_commit(self, **kwargs):
+        files = {op.path_in_repo: Path(op.path_or_fileobj).read_bytes() for op in kwargs["operations"]}
+        commits.append({**kwargs, "token": self.token, "files": files})
+
+    monkeypatch.setattr(huggingface_hub.HfApi, "create_commit", fake_create_commit)
+    return commits
+
+
+def test_add_patient_uploads_raw(interface: hf.Interface, commits: list[dict], tmp_path: Path):
+    signal = tmp_path / "patient_0.parquet"
+    signal.write_bytes(b"parquet")
+    interface.addPatient(signal)
+
+    assert len(commits) == 1
+    assert commits[0]["repo_id"] == "owner/dataset"
+    assert commits[0]["repo_type"] == "dataset"
+    assert commits[0]["token"] == "hf_write"
+    assert commits[0]["files"] == {"raw_signals/patient_0.parquet": b"parquet"}
+
+
+def test_add_patient_with_preprocess(interface: hf.Interface, commits: list[dict], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    class FakeProcessor:
+        def preprocess(self, patientPath, outputPath):
+            Path(outputPath).write_bytes(b"npy")
+            return Path(outputPath)
+
+    monkeypatch.setattr(hf, "DataProcessor", FakeProcessor)
+    signal = tmp_path / "patient_0.parquet"
+    signal.write_bytes(b"parquet")
+    interface.addPatient(signal, preprocess=True)
+
+    assert commits[0]["files"] == {
+        "raw_signals/patient_0.parquet": b"parquet",
+        "Processed_signals/patient_0.npy": b"npy",
+    }
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["patient_0.parquet"]   # the .npy was a temp file

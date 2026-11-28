@@ -1,12 +1,15 @@
 from config_manager import ConfigManager
 from dotenv import dotenv_values
 from pathlib import Path
+from DataProcessing import DataProcessor
 import shutil
 
 class Interface:
     def __init__(self) -> None:
         self.config = ConfigManager("connections.yaml")
-        self.read_token = dotenv_values(".env")["HUGGINGFACE_READ_TOKEN"]
+        env = dotenv_values(".env")
+        self.read_token = env["HUGGINGFACE_READ_TOKEN"]
+        self.write_token = env["HUGGINGFACE_READ_WRITE_TOKEN"]
 
 
     def download_raws(self) -> None:
@@ -53,3 +56,26 @@ class Interface:
             local_dir=self.config.find_root() / self.config["LOCAL_DATA_PATH"],
             token=self.read_token
         )
+
+    def addPatient(self, patientPath:str|Path, preprocess:bool=False) -> None:
+        """
+        Upload a signal parquet to HF_RAW_PATH in one commit.
+        With preprocess=True, also upload its windowed .npy to HF_PROCESSED_PATH.
+        """
+        from huggingface_hub import CommitOperationAdd, HfApi
+        import tempfile
+
+        patientPath = Path(patientPath)
+        op = [CommitOperationAdd(path_in_repo=f"{self.config["HF_RAW_PATH"]}{patientPath.name}", path_or_fileobj=patientPath)]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            if preprocess:
+                npy = DataProcessor().preprocess(patientPath, outputPath=Path(tmp) / f"{patientPath.stem}.npy")
+                op.append(CommitOperationAdd(path_in_repo=f"{self.config["HF_PROCESSED_PATH"]}{npy.name}", path_or_fileobj=npy))
+
+            HfApi(token=self.write_token).create_commit(
+                repo_id=self.config["HF_REPO_ADDRESS"],
+                repo_type="dataset",
+                operations=op,
+                commit_message=f"Add {patientPath.name}",
+            )
