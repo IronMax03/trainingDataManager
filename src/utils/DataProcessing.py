@@ -78,7 +78,7 @@ class DataProcessor:
 
         for id in patientIDs:
             for i, file in enumerate(Path(root / id).iterdir()):
-                if file.suffix != ".edf" and file.suffix != ".seizure":
+                if file.suffix != ".edf":
                     continue
                 frames.append(self._load_edf_file(file, f"{id}_{i}"))
 
