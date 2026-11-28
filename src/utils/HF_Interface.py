@@ -1,4 +1,4 @@
-from .config_manager import ConfigManager
+from config_manager import ConfigManager
 from dotenv import dotenv_values
 from pathlib import Path
 import shutil

@@ -2,7 +2,7 @@ from typing_extensions import Tuple, List
 from pathlib import Path
 import polars as pl
 
-from utils.config_manager import ConfigManager
+from config_manager import ConfigManager
 
 
 class DataProcessor:

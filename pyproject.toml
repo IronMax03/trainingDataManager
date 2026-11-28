@@ -15,5 +15,5 @@ tdm = "tdm.__main__:main"
 packages = ["src/tdm"]
 
 [tool.pytest.ini_options]
-pythonpath = ["src"]
+pythonpath = ["src", "src/utils"]   # src/utils: its modules import each other by bare name
 testpaths = ["tests"]
