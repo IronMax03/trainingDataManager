@@ -73,7 +73,7 @@ class DataProcessor:
         return pl.concat([dataframe,readDataframe], how="vertical")
 
 
-    def _import_signals(self, patientIDs: List[str], root: Path) -> pl.DataFrame:
+    def _import_signals(self, patientIDs: List[str], root: Path) -> List[pl.DataFrame]:
         frames = []
 
         for id in patientIDs:
