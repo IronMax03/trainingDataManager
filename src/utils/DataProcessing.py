@@ -77,10 +77,10 @@ class DataProcessor:
         frames = []
 
         for id in patientIDs:
-            for i, file in enumerate(Path(root / id).iterdir()):
+            for file in sorted(Path(root / id).iterdir()):
                 if file.suffix != ".edf":
                     continue
-                frames.append(self._load_edf_file(file, f"{id}_{i}"))
+                frames.append(self._load_edf_file(file, file.stem))   # stem (e.g. chb01_01) is stable, unlike a counter
 
         return frames
 

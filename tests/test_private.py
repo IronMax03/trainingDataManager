@@ -74,7 +74,8 @@ def test_import_signals(processor: DataProcessor, root: Path):
     # 2 .edf per patient; .edf.seizures files are skipped
     assert len(frames) == 6
     assert all(isinstance(f, pl.DataFrame) for f in frames)
-    assert all(f["record_id"][0].split("_")[0] in IDS for f in frames)
+    assert [f["record_id"][0] for f in frames] == [
+        "chb01_01", "chb01_02", "chb02_01", "chb02_02", "chb03_01", "chb03_02"]
 
 
 def test_add_recording(processor: DataProcessor, edf: Path, tmp_path: Path):
