@@ -107,12 +107,33 @@ class DataProcessor:
         return patient, self._import_signals(ids, root)
 
 
-    def export_all(self, patient:pl.DataFrame, signals:List[pl.DataFrame], path:str = "") -> None:
+    def import_seizures(self, path: str | Path) -> pl.DataFrame:
+        """
+        Seizure labels from every <id>/<id>-summary.txt under path: one row per seizure (record_id, start_s, end_s).
+        """
+        import re
+
+        rows = []
+        for summary in sorted(Path(path).glob("*/*-summary.txt")):
+            for block in summary.read_text().split("File Name:")[1:]:
+                record = block.split()[0].removesuffix(".edf")
+                starts = re.findall(r"Seizure(?: \d+)? Start Time:\s*(\d+)", block)   # later CHB-MIT files say "Seizure 1 Start Time"
+                ends = re.findall(r"Seizure(?: \d+)? End Time:\s*(\d+)", block)
+                rows += [{"record_id": record, "start_s": int(s), "end_s": int(e)} for s, e in zip(starts, ends, strict=True)]
+
+        return pl.DataFrame(rows, schema={"record_id": pl.String, "start_s": pl.Int32, "end_s": pl.Int32})
+
+
+    def export_all(self, patient:pl.DataFrame, signals:List[pl.DataFrame], path:str = "", seizures:pl.DataFrame | None = None) -> None:
         root = Path(path)
         patientsPath = root / "raw_signals/"
         patientsPath.mkdir(parents=True, exist_ok=True)
 
         patient.write_parquet(root / "patients.parquet", compression=self.compression_type, compression_level=self.compression_level)
+
+        if seizures is not None:
+            (root / "Metadata").mkdir(exist_ok=True)
+            seizures.write_parquet(root / "Metadata" / "seizures.parquet", compression=self.compression_type, compression_level=self.compression_level)
 
         for index, df in enumerate(signals):
             df.write_parquet(patientsPath / f"patient_{index}.parquet", compression=self.compression_type, compression_level=self.compression_level)

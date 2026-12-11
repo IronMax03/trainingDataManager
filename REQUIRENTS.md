@@ -157,9 +157,9 @@ eeg-windows/
 ├── Metadata/             # seizure labels, pseudonymous IDs only
 └── README.md             # dataset card: shapes, preprocessing version, etc.
 ```
-- [ ] Private dataset repo; access token never in code
-- [ ] Publishing uploads only the files that changed
-- [ ] README.md lists shapes, sample rate, number of patients, preprocessing version
+- [x] Private dataset repo; access token never in code
+- [x] Publishing uploads only the files that changed
+- [x] README.md lists shapes, sample rate, number of patients, preprocessing version
 
 ## PostgreSQL server: Rubric Steps 2–3 (25 + 20 + 5)
 The PostgreSQL server is where the queries are run. It holds metadata only and decides truth, constraints and permissions.

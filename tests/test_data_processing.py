@@ -47,3 +47,23 @@ def test_preprocess_default_output_next_to_input(processor: DataProcessor, signa
     out = processor.preprocess(signal)
     assert out == signal.with_suffix(".npy")
     assert np.load(out).shape == (2, 2, 2)
+
+
+def test_import_seizures(tmp_path: Path):
+    (tmp_path / "chb01").mkdir()
+    (tmp_path / "chb01" / "chb01-summary.txt").write_text(
+        "File Name: chb01_01.edf\nNumber of Seizures in File: 0\n\n"
+        "File Name: chb01_03.edf\nNumber of Seizures in File: 1\n"
+        "Seizure Start Time: 2996 seconds\nSeizure End Time: 3036 seconds\n\n"
+        "File Name: chb01_04.edf\nNumber of Seizures in File: 2\n"
+        "Seizure 1 Start Time: 10 seconds\nSeizure 1 End Time: 20 seconds\n"
+        "Seizure 2 Start Time: 30 seconds\nSeizure 2 End Time: 40 seconds\n"
+    )
+    seizures = DataProcessor().import_seizures(tmp_path)
+    assert seizures.rows() == [("chb01_03", 2996, 3036), ("chb01_04", 10, 20), ("chb01_04", 30, 40)]
+
+
+def test_export_all_writes_seizures(tmp_path: Path):
+    seizures = pl.DataFrame({"record_id": ["chb01_03"], "start_s": [2996], "end_s": [3036]})
+    DataProcessor().export_all(pl.DataFrame({"id": ["chb01"]}), [], str(tmp_path), seizures)
+    assert pl.read_parquet(tmp_path / "Metadata" / "seizures.parquet").equals(seizures)
