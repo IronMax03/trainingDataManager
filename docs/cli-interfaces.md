@@ -14,7 +14,10 @@ The CLI relies on:
 - `patient.raw_file_path` allowing NULL: the CLI adds a patient first and sets the path when their first recording is added.
 - `patient.sex` allowing `F`, `M` and `U` (unknown), as in the constraints list of `REQUIRENTS.md`.
 - Tables and pgcrypto in the `public` schema: the CLI writes `public.patient`, `public.pgp_sym_encrypt(...)` and so on, so that nobody's own function with the same name can catch the key.
-- `admin` and `medical_user` having `INSERT` and `SELECT` on `patient`, and `INSERT` on `patient_identity`, to add patients. Nobody gets `CREATE` on the database, for the same reason as above.
+- Privileges the CLI relies on (nobody gets `CREATE` on the database, for the same reason as above):
+  - `admin`, `medical_user`: `SELECT, INSERT, UPDATE` on `patient` (UPDATE also locks the patient while a recording is added); `SELECT, INSERT` on `patient_identity`; `SELECT, INSERT, DELETE` on `recording` and `seizure_annotation`.
+  - `developer`: `SELECT` on `patient` and `seizure_annotation`, and on `recording` without `source_uri` (the original file name could contain a name): `GRANT SELECT (recording_id, patient_id, sha256, duration_s, sample_rate_hz, n_channels, age_years) ON recording TO developer`. Nothing at all on `patient_identity`.
+- `recording.sha256` as `char(64)` (hex), `recording.age_years` as the patient's age at that recording.
 - `CREATE EXTENSION pgcrypto` in the create script.
 - The SQL being saved in the repo as numbered files in `sql/` (`01_create.sql`, `02_roles.sql`, ...), not only typed into the Neon console. The automated tests run those files to build the same database locally, and the rubric asks for the scripts anyway.
 
@@ -34,29 +37,23 @@ What the roles script needs for this:
 - Make the first admin the same way: as `neondb_owner`, type `adduser <name> admin`.
 - Neon only accepts passwords in plain text in `CREATE ROLE` / `ALTER ROLE` (it hashes them itself), so don't pre-hash them.
 
-## Converting .edf files (Python)
+## Converting .edf files (`src/utils/DataProcessing.py`)
 
-These can be methods of `DataProcessor` in `src/DataProcessing.py`.
+The CLI uses `DataProcessor._load_edf_file` (first recording of a patient) and `DataProcessor._add_recording` (the next ones). It passes the database's `recording_id` as `record_id`, and converts a temporary copy named `recording_<id>.edf`, so the original file name never goes into the parquet file. If you rename these methods, tell me.
 
-| Function | Returns / does |
-|---|---|
-| `edf_info(edf_path) -> dict` | `{"duration_s": float, "sample_rate_hz": int, "n_channels": int}` |
-| `edf_seizures(edf_path) -> list[tuple[float, float]]` | `(start_s, end_s)` of each seizure in that recording |
-| `append_recording(edf_path, parquet_path, patient_id, recording_id) -> None` | Adds the signal (float16) to the patient's parquet file, tagged with both IDs. Creates the file if it doesn't exist yet. |
-| `remove_recording(parquet_path, recording_id) -> None` | Removes that recording's rows from the file |
+Seizures: the CLI reads them from the CHB-MIT summary file next to the .edf (`chb01-summary.txt`), with the same patterns as your `import_seizures`.
 
-## Hugging Face (Python)
+Open points:
+- The signal is stored as float64; `REQUIRENTS.md` says float16.
+- `export_all` and `Interface.addPatient` name files `patient_0.parquet`, `patient_1.parquet`... by position. The CLI names them by the database's `patient_id`, so data imported in bulk should use those IDs too, or it can overwrite a patient's file.
+- `_add_recording` can't add a recording whose channels differ from the patient's earlier ones (some CHB-MIT patients change montage).
 
-Any module name you like. The access token is read from the `HF_TOKEN` environment variable.
+## Hugging Face
 
-| Function | Returns / does |
-|---|---|
-| `download_raw(patient_id, dest_dir) -> Path \| None` | Downloads `raw_signals/patient_<id>.parquet`. Returns `None` if the patient has no file yet. |
-| `upload_raw(patient_id, path) -> None` | Uploads (replaces) that file |
-| `upload_npy(path, patient_id) -> None` | Uploads `Processed_signals/patient_<id>.npy` |
-| `delete_npy(patient_id) -> None` | Deletes it |
-| `download_signals(dest_dir) -> None` | Downloads all raw and processed signal files |
+The CLI uses the same repo, folders (`configs/connections.yaml`) and token names (`HUGGINGFACE_READ_TOKEN`, `HUGGINGFACE_READ_WRITE_TOKEN` in `.env`) as `src/utils/HF_Interface.py`. It has its own small `src/tdm/hub.py`, because it needs a few things `Interface` doesn't do yet: download one file and get its path, delete a file, and treat "file not found" differently from "network down".
 
-## Until these exist
+Files: `raw_signals/patient_<patient_id>.parquet` and `Processed_signals/patient_<patient_id>.npy`. The CLI refuses to upload if the repo is public.
 
-The CLI uses stand-ins: placeholder tables in the local test database (`tests/placeholder_tables.sql`), and a local folder instead of Hugging Face. When your version lands, the CLI switches to it.
+## Until the tables exist
+
+The tests use stand-in tables (`tests/placeholder_tables.sql`) and a local folder instead of Hugging Face. When `sql/01_create.sql` lands, the tests switch to it.
