@@ -8,13 +8,12 @@ import pytest
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict
 
-from tdm.db import PROJECT_ROLES, login, server_address
+from tdm.db import login, server_address
 from tdm.hub import Hub, HubError
 from tdm.shell import Shell
 
-USER_FUNCTIONS = Path(__file__).parent.parent / "sql" / "03_user_management.sql"
-PLACEHOLDER_TABLES = Path(__file__).parent / "placeholder_tables.sql"
-TABLES = "seizure_annotation, recording, patient_identity, patient"
+SQL_DIR = Path(__file__).parent.parent / "sql"
+SETUP_SCRIPTS = ["01_create.sql", "02_roles.sql", "03_user_management.sql"]   # in this order, like on Neon
 
 # Tests use the throwaway PostgreSQL from compose.yaml, never the shared Neon database.
 TEST_DATABASE_URL = os.environ.get(
@@ -48,20 +47,22 @@ def no_neon(monkeypatch):
 
 @pytest.fixture
 def groups(test_db_url: str):
-    """The groups admin, medical_user and developer, and the user functions from sql/. All made by
-    `tdm_owner` (password owner-pw): a database owner that is not a superuser, like neondb_owner on Neon."""
+    """The database built by the setup scripts in sql/ (tables, groups with their privileges, user
+    functions), all run by `tdm_owner` (password owner-pw): a database owner that is not a superuser,
+    like neondb_owner on Neon. Everything it made is dropped again with it."""
     with psycopg.connect(test_db_url, autocommit=True) as conn:
         remove_test_roles(conn)   # in case an earlier run was stopped halfway
         conn.execute("CREATE ROLE tdm_owner LOGIN CREATEROLE PASSWORD 'owner-pw'")
         conn.execute("GRANT CREATE ON SCHEMA public TO tdm_owner")
+        conn.execute("CREATE EXTENSION IF NOT EXISTS pgcrypto")   # as postgres: on Neon the owner may, here it may not
         conn.execute("SET ROLE tdm_owner")
-        for group in PROJECT_ROLES:
-            conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(sql.Identifier(group)))
-        conn.execute(USER_FUNCTIONS.read_text())
+        for script in SETUP_SCRIPTS:
+            conn.execute((SQL_DIR / script).read_text())
 
     yield
 
     with psycopg.connect(test_db_url, autocommit=True) as conn:
+        conn.execute("SET lock_timeout = '5s'")   # fail, don't hang, if a test left a transaction open
         remove_test_roles(conn)
 
 
@@ -108,16 +109,7 @@ def dave(groups, test_db_url: str) -> tuple[str, str]:
 
 @pytest.fixture
 def patient_tables(groups, test_db_url: str):
-    """The project's tables (stand-ins from placeholder_tables.sql, with their permissions) and pgcrypto."""
-    with psycopg.connect(test_db_url, autocommit=True) as conn:
-        conn.execute(f"DROP TABLE IF EXISTS {TABLES}")   # in case an earlier run was stopped
-        conn.execute(PLACEHOLDER_TABLES.read_text())
-
-    yield
-
-    with psycopg.connect(test_db_url, autocommit=True) as conn:
-        conn.execute("SET lock_timeout = '5s'")   # fail, don't hang, if a test left a transaction open
-        conn.execute(f"DROP TABLE {TABLES}")
+    """The empty project tables. They come with `groups` (sql/01_create.sql); this name says a test uses them."""
 
 
 @pytest.fixture

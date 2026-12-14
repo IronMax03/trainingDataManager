@@ -48,10 +48,11 @@ tdm
 
 Users are managed inside `tdm` by an admin: `users`, `adduser <name> <group>`, `setgroup <name> <group>`, `removeuser <name>` (groups: `admin`, `medical_user`, `developer`).
 
-Setting up user management on a new database (once, after the groups exist):
+Setting up a new database (once):
 1. Log in to `tdm` as `neondb_owner` (its password is in the Neon console, under Connect).
-2. Type `script sql/03_user_management.sql`.
-3. Make yourself admin: `adduser <your name> admin`. Then log in as yourself from now on.
+2. Type, in this order: `script sql/01_create.sql` (tables, constraints, labeling view), `script sql/02_roles.sql` (groups and their privileges), `script sql/03_user_management.sql` (user functions).
+3. Optional sample data: `SET tdm.data_key = '<TDM_DATA_KEY>';` then `script sql/04_sample_data.sql`. `sql/05_update.sql` and `sql/06_delete.sql` show UPDATE and DELETE on it and undo themselves.
+4. Make yourself admin: `adduser <your name> admin`. Then log in as yourself from now on.
 
 Admins and medical users add patients with `addpatient`. It asks for the sex (stored as is, for machine learning) and the personal details: name, address, date of birth, hospital number (stored encrypted with `TDM_DATA_KEY`).
 

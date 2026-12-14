@@ -11,6 +11,8 @@ CONFIG = {
     "HF_RAW_PATH": "raw_signals/",
     "HF_PROCESSED_PATH": "Processed_signals/",
     "LOCAL_DATA_PATH": "./local_dataset",
+    "preprocessing_version": 1,
+    "windows_sizes": 1.0,
 }
 REPO_FILES = ["raw_signals/a.edf", "Processed_signals/b.parquet", "README.md"]
 
@@ -95,16 +97,22 @@ def test_download_file(interface: hf.Interface, monkeypatch: pytest.MonkeyPatch)
     }]
 
 
+class FakeRepo:
+    private = True
+
+
 @pytest.fixture
 def commits(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
-    """Fake HfApi.create_commit: records the call and the bytes of each uploaded file."""
+    """Fake HfApi.create_commit / upload_folder on a private repo: records each call and the bytes of each uploaded file."""
     commits = []
 
     def fake_create_commit(self, **kwargs):
         files = {op.path_in_repo: Path(op.path_or_fileobj).read_bytes() for op in kwargs["operations"]}
         commits.append({**kwargs, "token": self.token, "files": files})
 
+    monkeypatch.setattr(huggingface_hub.HfApi, "repo_info", lambda self, repo_id, repo_type: FakeRepo())
     monkeypatch.setattr(huggingface_hub.HfApi, "create_commit", fake_create_commit)
+    monkeypatch.setattr(huggingface_hub.HfApi, "upload_folder", lambda self, **kwargs: commits.append({**kwargs, "token": self.token}))
     return commits
 
 
@@ -136,3 +144,57 @@ def test_add_patient_with_preprocess(interface: hf.Interface, commits: list[dict
         "Processed_signals/patient_0.npy": b"npy",
     }
     assert sorted(p.name for p in tmp_path.iterdir()) == ["patient_0.parquet"]   # the .npy was a temp file
+
+
+def test_upload_refused_on_public_repo(interface: hf.Interface, commits: list[dict], tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(FakeRepo, "private", False)
+    signal = tmp_path / "patient_0.parquet"
+    signal.write_bytes(b"parquet")
+    with pytest.raises(PermissionError):
+        interface.addPatient(signal)
+    with pytest.raises(PermissionError):
+        interface.publish()
+    assert commits == []
+    assert not (tmp_path / "local_dataset" / "README.md").exists()   # refused before anything was written
+
+
+@pytest.fixture
+def local(tmp_path: Path) -> Path:
+    """Local dataset with 2 raw patients, 1 .npy and the patient table."""
+    import numpy as np
+    import polars as pl
+
+    local = tmp_path / "local_dataset"
+    (local / "raw_signals").mkdir(parents=True)
+    (local / "Processed_signals").mkdir()
+    for name in ("patient_0.parquet", "patient_1.parquet"):
+        (local / "raw_signals" / name).write_bytes(b"parquet")
+    np.save(local / "Processed_signals" / "patient_0.npy", np.zeros((3, 2, 4), dtype=np.float16))
+    pl.DataFrame({"id": ["chb01", "chb02"], "sampling_rate": [256, 256]}).write_parquet(local / "patients.parquet")
+    return local
+
+
+def test_write_card(interface: hf.Interface, local: Path):
+    card = interface.write_card(local).read_text()
+    assert "- Patients: 2" in card
+    assert "- Sample rate: 256 Hz" in card
+    assert "- Preprocessing version: 1 (1.0 s windows)" in card
+    assert "| patient_0.npy | (3, 2, 4) | float16 |" in card
+
+
+def test_publish_uploads_dataset_folders_only(interface: hf.Interface, commits: list[dict], local: Path):
+    interface.publish()
+    assert len(commits) == 1
+    assert commits[0]["token"] == "hf_write"
+    assert commits[0]["folder_path"] == local
+    assert commits[0]["allow_patterns"] == [
+        "raw_signals/*.parquet", "Processed_signals/*.npy", "Metadata/*.parquet", "patients.parquet", "README.md",
+    ]
+    assert (local / "README.md").exists()   # card written before the upload
+
+
+def test_write_card_on_an_empty_dataset(interface: hf.Interface, tmp_path: Path):
+    card = interface.write_card(tmp_path).read_text()
+    assert "- Patients: 0" in card
+    assert "- Sample rate: unknown" in card
+    assert card.rstrip().endswith("|---|---|---|")   # no processed files listed

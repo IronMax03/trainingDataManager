@@ -15,7 +15,7 @@ Setup: [README](../README.md). What the CLI needs from the database, conversion 
 | 7 | Add / remove `.npy` files | done |
 | 8 | Download, with or without personal data | done |
 
-Steps 5–8 are tested on stand-in tables (`tests/placeholder_tables.sql`) until the real ones are in `sql/`.
+Steps 5–8 are tested on the database built by `sql/01_create.sql`, `02_roles.sql` and `03_user_management.sql`.
 
 ## Commands
 
@@ -48,7 +48,7 @@ Steps 5–8 are tested on stand-in tables (`tests/placeholder_tables.sql`) until
 
 - `src/tdm/`: `__main__.py` (start), `db.py` (connection), `shell.py` (commands), `results.py` (tables, CSV/parquet), `recordings.py` (.edf and parquet files), `hub.py` (Hugging Face)
 - `sql/03_user_management.sql`: user functions
-- `tests/`: run with `pytest` (needs `docker compose up -d`); Hugging Face is faked with a local folder
+- `tests/`: run with `pytest` (needs `docker compose up -d`); database built from the scripts in `sql/`; Hugging Face is faked with a local folder
 
 ## Rules
 

@@ -157,34 +157,34 @@ eeg-windows/
 ├── Metadata/             # seizure labels, pseudonymous IDs only
 └── README.md             # dataset card: shapes, preprocessing version, etc.
 ```
-- [ ] Private dataset repo; access token never in code
-- [ ] Publishing uploads only the files that changed
-- [ ] README.md lists shapes, sample rate, number of patients, preprocessing version
+- [x] Private dataset repo; access token never in code
+- [x] Publishing uploads only the files that changed
+- [x] README.md lists shapes, sample rate, number of patients, preprocessing version
 
 ## PostgreSQL server: Rubric Steps 2–3 (25 + 20 + 5)
 The PostgreSQL server is where the queries are run. It holds metadata only and decides truth, constraints and permissions.
 
 ### Tables (see ERD)
-- [ ] `patient`: pseudonymous ID, sex, path of their raw parquet file
-- [ ] `patient_identity`: 1:1 with patient; name, address, date of birth, hospital number (personal)
-- [ ] `recording`: source, hash, duration, sample rate, channels, age at this recording
-- [ ] `seizure_annotation`
+- [x] `patient`: pseudonymous ID, sex, path of their raw parquet file
+- [x] `patient_identity`: 1:1 with patient; name, address, date of birth, hospital number (personal)
+- [x] `recording`: source, hash, duration, sample rate, channels, age at this recording
+- [x] `seizure_annotation`
 
 ### Constraints
-- [ ] PK, FK with `ON DELETE` / `ON UPDATE`, NOT NULL, UNIQUE, CHECK, DEFAULT
-- [ ] Seizure start < end; seizure end ≤ recording duration
-- [ ] `sex IN ('F','M','U')`; `age_years BETWEEN 0 AND 120` (CHECK)
-- [ ] At least 3 testable business rules, each enforced by a constraint
+- [x] PK, FK with `ON DELETE` / `ON UPDATE`, NOT NULL, UNIQUE, CHECK, DEFAULT
+- [x] Seizure start < end; seizure end ≤ recording duration
+- [x] `sex IN ('F','M','U')`; `age_years BETWEEN 0 AND 120` (CHECK)
+- [x] At least 3 testable business rules, each enforced by a constraint
 
 ### Security (Ch. 16)
-- [ ] Roles: `admin`, `medical_user`, `developer` (see matrix above)
-- [ ] Personal data encrypted
-- [ ] Developer has no privilege at all on `patient_identity`
+- [x] Roles: `admin`, `medical_user`, `developer` (see matrix above)
+- [x] Personal data encrypted
+- [x] Developer has no privilege at all on `patient_identity`
 
 ### SQL
-- [ ] Scripts in execution order: CREATE → INSERT (sample data) → UPDATE → DELETE
+- [x] Scripts in execution order: CREATE → INSERT (sample data) → UPDATE → DELETE
 - [ ] Advanced queries (joins, GROUP BY, subqueries, window functions), each answering a business question, with an output screenshot
-- [ ] Labeling logic (window → seizure / no seizure) as a SQL view
+- [x] Labeling logic (window → seizure / no seizure) as a SQL view
 
 ## Report & evidence: Rubric Step 5 (20) + oral
 - [ ] One-page executive summary

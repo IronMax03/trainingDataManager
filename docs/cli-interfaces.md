@@ -54,6 +54,6 @@ The CLI uses the same repo, folders (`configs/connections.yaml`) and token names
 
 Files: `raw_signals/patient_<patient_id>.parquet` and `Processed_signals/patient_<patient_id>.npy`. The CLI refuses to upload if the repo is public.
 
-## Until the tables exist
+## Tests
 
-The tests use stand-in tables (`tests/placeholder_tables.sql`) and a local folder instead of Hugging Face. When `sql/01_create.sql` lands, the tests switch to it.
+The tests build the database from `sql/01_create.sql`, `02_roles.sql` and `03_user_management.sql`, run as a non-superuser owner like on Neon, and use a local folder instead of Hugging Face.

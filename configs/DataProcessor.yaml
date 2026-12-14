@@ -3,3 +3,4 @@ compression_level: 15
 
 windows_sizes: 1.0
 patients_path: "local_dataset/patients.parquet"
+preprocessing_version: 1   # bump when Process.py changes the .npy output
