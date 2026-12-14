@@ -67,3 +67,17 @@ def test_export_all_writes_seizures(tmp_path: Path):
     seizures = pl.DataFrame({"record_id": ["chb01_03"], "start_s": [2996], "end_s": [3036]})
     DataProcessor().export_all(pl.DataFrame({"id": ["chb01"]}), [], str(tmp_path), seizures)
     assert pl.read_parquet(tmp_path / "Metadata" / "seizures.parquet").equals(seizures)
+
+
+def test_import_seizures_refuses_a_start_without_end(tmp_path: Path):
+    (tmp_path / "chb01").mkdir()
+    (tmp_path / "chb01" / "chb01-summary.txt").write_text(
+        "File Name: chb01_03.edf\nNumber of Seizures in File: 1\nSeizure Start Time: 2996 seconds\n"
+    )
+    with pytest.raises(ValueError):
+        DataProcessor().import_seizures(tmp_path)
+
+
+def test_export_all_without_seizures_writes_no_metadata(tmp_path: Path):
+    DataProcessor().export_all(pl.DataFrame({"id": ["chb01"]}), [], str(tmp_path))
+    assert not (tmp_path / "Metadata").exists()

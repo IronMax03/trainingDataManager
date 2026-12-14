@@ -91,3 +91,67 @@ def test_one_parquet_file_per_patient(db):
     db.execute("UPDATE patient SET raw_file_path = 'raw_signals/patient_1.parquet'")
     with pytest.raises(psycopg.errors.UniqueViolation):
         db.execute("INSERT INTO patient (sex, raw_file_path) VALUES ('M', 'raw_signals/patient_1.parquet')")
+
+
+@pytest.mark.parametrize("column, value", [("duration_s", 0), ("sample_rate_hz", 0), ("n_channels", 0)])
+def test_recording_sizes_must_be_positive(db, column, value):
+    with pytest.raises(psycopg.errors.CheckViolation):
+        db.execute(f"UPDATE recording SET {column} = %s WHERE recording_id = 1", [value])
+
+
+def test_age_may_be_unknown(db):
+    db.execute("UPDATE recording SET age_years = NULL WHERE recording_id = 1")
+
+
+def test_identity_needs_a_name(db):
+    with pytest.raises(psycopg.errors.NotNullViolation):
+        db.execute("INSERT INTO patient_identity (patient_id, address_enc) VALUES (1, 'x')")
+
+
+def test_same_seizure_twice_refused(db):
+    add_seizure(db, 10, 20)
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        add_seizure(db, 10, 25)
+
+
+def test_seizure_moved_past_recording_end_refused(db):
+    add_seizure(db, 10, 20)
+    with pytest.raises(psycopg.errors.CheckViolation, match="after the end of recording 1"):
+        db.execute("UPDATE seizure_annotation SET end_s = 3601")
+
+
+def test_seizure_moved_to_shorter_recording_refused(db):
+    db.execute(
+        "INSERT INTO recording (patient_id, source_uri, sha256, duration_s, sample_rate_hz, n_channels)"
+        " VALUES (1, 'short.edf', %s, 60, 256, 23)", [HASH_B]
+    )
+    add_seizure(db, 100, 200)
+    with pytest.raises(psycopg.errors.CheckViolation, match="after the end of recording 2"):
+        db.execute("UPDATE seizure_annotation SET recording_id = 2")
+
+
+def windows(db, recording_id: int) -> list[tuple]:
+    return db.execute(
+        "SELECT window_index, start_s, end_s, is_seizure FROM window_label WHERE recording_id = %s ORDER BY 1", [recording_id]
+    ).fetchall()
+
+
+def test_window_label_drops_the_incomplete_last_window(db):
+    db.execute(
+        "INSERT INTO recording (patient_id, source_uri, sha256, duration_s, sample_rate_hz, n_channels)"
+        " VALUES (1, 'short.edf', %s, 3.5, 256, 23)", [HASH_B]
+    )
+    assert windows(db, 2) == [(0, 0, 1, False), (1, 1, 2, False), (2, 2, 3, False)]
+
+
+def test_window_label_marks_every_window_a_seizure_touches(db):
+    add_seizure(db, 2.5, 2.7)   # inside one window
+    add_seizure(db, 5, 7)       # exactly two windows: 5 and 6, not 4 or 7
+    seizure_windows = [w for (w, _, _, is_seizure) in windows(db, 1) if is_seizure]
+    assert seizure_windows == [2, 5, 6]
+
+
+def test_window_label_follows_the_tables(db):
+    add_seizure(db, 0, 1)
+    db.execute("DELETE FROM recording WHERE recording_id = 1")
+    assert windows(db, 1) == []

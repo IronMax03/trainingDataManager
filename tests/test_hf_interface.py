@@ -155,6 +155,7 @@ def test_upload_refused_on_public_repo(interface: hf.Interface, commits: list[di
     with pytest.raises(PermissionError):
         interface.publish()
     assert commits == []
+    assert not (tmp_path / "local_dataset" / "README.md").exists()   # refused before anything was written
 
 
 @pytest.fixture
@@ -190,3 +191,10 @@ def test_publish_uploads_dataset_folders_only(interface: hf.Interface, commits: 
         "raw_signals/*.parquet", "Processed_signals/*.npy", "Metadata/*.parquet", "patients.parquet", "README.md",
     ]
     assert (local / "README.md").exists()   # card written before the upload
+
+
+def test_write_card_on_an_empty_dataset(interface: hf.Interface, tmp_path: Path):
+    card = interface.write_card(tmp_path).read_text()
+    assert "- Patients: 0" in card
+    assert "- Sample rate: unknown" in card
+    assert card.rstrip().endswith("|---|---|---|")   # no processed files listed

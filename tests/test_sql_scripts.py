@@ -81,3 +81,30 @@ def test_developer_sees_labels_but_not_personal_data(owner, dave, test_db_url: s
             conn.execute("SELECT source_uri FROM recording")
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             conn.execute("SELECT patient_id FROM patient_identity")
+
+
+def test_sample_data_needs_the_key(groups, test_db_url: str):
+    with psycopg.connect(test_db_url, user="tdm_owner", password="owner-pw", autocommit=True) as conn:
+        with pytest.raises(psycopg.errors.UndefinedObject, match="tdm.data_key"):
+            run_script(conn, "04_sample_data.sql")
+        assert rows(conn, "SELECT count(*) FROM patient") == [(0,)]   # the file runs as one transaction
+
+
+def test_sample_data_matches_the_chb_mit_files(owner):
+    """Seizures, sex and age in 04_sample_data.sql are the ones in Test_Database/raw_data."""
+    import polars as pl
+
+    from utils.DataProcessing import DataProcessor
+
+    conn, _ = owner
+    raw = Path(__file__).parent.parent / "Test_Database" / "raw_data"
+    files = dict(rows(conn, "SELECT recording_id, split_part(source_uri, '/', -1) FROM recording"))
+    stored = sorted((files[r].removesuffix(".edf"), int(s), int(e)) for r, s, e in rows(conn, "SELECT recording_id, start_s, end_s FROM seizure_annotation"))
+    in_files = DataProcessor().import_seizures(raw).filter(pl.col("record_id").is_in([f.removesuffix(".edf") for f in files.values()]))
+    assert stored == sorted(in_files.rows())
+
+    subjects = pl.read_csv(raw / "SUBJECT-INFO", separator="\t").drop_nulls()   # the file has a blank line
+    expected = {(case.strip(), sex.strip(), age) for case, sex, age in subjects.rows()}
+    stored = {(f[:5], sex, age) for f, sex, age in rows(conn,
+        "SELECT split_part(source_uri, '/', -1), sex, age_years FROM recording JOIN patient USING (patient_id)")}
+    assert stored == expected
