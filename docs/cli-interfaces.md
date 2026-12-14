@@ -54,6 +54,6 @@ The CLI uses the same repo, folders (`configs/connections.yaml`) and token names
 
 Files: `raw_signals/patient_<patient_id>.parquet` and `Processed_signals/patient_<patient_id>.npy`. The CLI refuses to upload if the repo is public.
 
-## Until the tables exist
+## Until the roles exist
 
-The tests use stand-in tables (`tests/placeholder_tables.sql`) and a local folder instead of Hugging Face. When `sql/01_create.sql` lands, the tests switch to it.
+The tests use the tables from `sql/01_create.sql` with stand-in grants (`tests/placeholder_grants.sql`) and a local folder instead of Hugging Face. When `sql/02_roles.sql` lands, the tests switch to it.

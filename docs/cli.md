@@ -48,7 +48,7 @@ Steps 5–8 are tested on stand-in tables (`tests/placeholder_tables.sql`) until
 
 - `src/tdm/`: `__main__.py` (start), `db.py` (connection), `shell.py` (commands), `results.py` (tables, CSV/parquet), `recordings.py` (.edf and parquet files), `hub.py` (Hugging Face)
 - `sql/03_user_management.sql`: user functions
-- `tests/`: run with `pytest` (needs `docker compose up -d`); Hugging Face is faked with a local folder
+- `tests/`: run with `pytest` (needs `docker compose up -d`); tables from `sql/01_create.sql`, stand-in grants in `tests/placeholder_grants.sql`; Hugging Face is faked with a local folder
 
 ## Rules
 

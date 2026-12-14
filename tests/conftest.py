@@ -13,8 +13,9 @@ from tdm.hub import Hub, HubError
 from tdm.shell import Shell
 
 USER_FUNCTIONS = Path(__file__).parent.parent / "sql" / "03_user_management.sql"
-PLACEHOLDER_TABLES = Path(__file__).parent / "placeholder_tables.sql"
-TABLES = "seizure_annotation, recording, patient_identity, patient"
+CREATE_TABLES = Path(__file__).parent.parent / "sql" / "01_create.sql"
+PLACEHOLDER_GRANTS = Path(__file__).parent / "placeholder_grants.sql"
+DROP_TABLES = "DROP TABLE IF EXISTS seizure_annotation, recording, patient_identity, patient; DROP FUNCTION IF EXISTS seizure_within_recording"
 
 # Tests use the throwaway PostgreSQL from compose.yaml, never the shared Neon database.
 TEST_DATABASE_URL = os.environ.get(
@@ -108,16 +109,17 @@ def dave(groups, test_db_url: str) -> tuple[str, str]:
 
 @pytest.fixture
 def patient_tables(groups, test_db_url: str):
-    """The project's tables (stand-ins from placeholder_tables.sql, with their permissions) and pgcrypto."""
+    """The tables from sql/01_create.sql, with the stand-in permissions from placeholder_grants.sql."""
     with psycopg.connect(test_db_url, autocommit=True) as conn:
-        conn.execute(f"DROP TABLE IF EXISTS {TABLES}")   # in case an earlier run was stopped
-        conn.execute(PLACEHOLDER_TABLES.read_text())
+        conn.execute(DROP_TABLES)   # in case an earlier run was stopped
+        conn.execute(CREATE_TABLES.read_text())
+        conn.execute(PLACEHOLDER_GRANTS.read_text())
 
     yield
 
     with psycopg.connect(test_db_url, autocommit=True) as conn:
         conn.execute("SET lock_timeout = '5s'")   # fail, don't hang, if a test left a transaction open
-        conn.execute(f"DROP TABLE {TABLES}")
+        conn.execute(DROP_TABLES)
 
 
 @pytest.fixture

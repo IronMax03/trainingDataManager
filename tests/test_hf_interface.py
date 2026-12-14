@@ -103,11 +103,11 @@ class FakeRepo:
 
 @pytest.fixture
 def commits(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
-    """Fake HfApi.create_commit / upload_folder on a private repo: records each call and the bytes of each added file (None = deleted)."""
+    """Fake HfApi.create_commit / upload_folder on a private repo: records each call and the bytes of each uploaded file."""
     commits = []
 
     def fake_create_commit(self, **kwargs):
-        files = {op.path_in_repo: Path(op.path_or_fileobj).read_bytes() if hasattr(op, "path_or_fileobj") else None for op in kwargs["operations"]}
+        files = {op.path_in_repo: Path(op.path_or_fileobj).read_bytes() for op in kwargs["operations"]}
         commits.append({**kwargs, "token": self.token, "files": files})
 
     monkeypatch.setattr(huggingface_hub.HfApi, "repo_info", lambda self, repo_id, repo_type: FakeRepo())
@@ -155,12 +155,6 @@ def test_upload_refused_on_public_repo(interface: hf.Interface, commits: list[di
     with pytest.raises(PermissionError):
         interface.publish()
     assert commits == []
-
-
-def test_delete_npy(interface: hf.Interface, commits: list[dict]):
-    interface.delete_npy(3)
-    assert commits[0]["token"] == "hf_write"
-    assert commits[0]["files"] == {"Processed_signals/patient_3.npy": None}
 
 
 @pytest.fixture

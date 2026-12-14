@@ -165,16 +165,16 @@ eeg-windows/
 The PostgreSQL server is where the queries are run. It holds metadata only and decides truth, constraints and permissions.
 
 ### Tables (see ERD)
-- [ ] `patient`: pseudonymous ID, sex, path of their raw parquet file
-- [ ] `patient_identity`: 1:1 with patient; name, address, date of birth, hospital number (personal)
-- [ ] `recording`: source, hash, duration, sample rate, channels, age at this recording
-- [ ] `seizure_annotation`
+- [x] `patient`: pseudonymous ID, sex, path of their raw parquet file
+- [x] `patient_identity`: 1:1 with patient; name, address, date of birth, hospital number (personal)
+- [x] `recording`: source, hash, duration, sample rate, channels, age at this recording
+- [x] `seizure_annotation`
 
 ### Constraints
-- [ ] PK, FK with `ON DELETE` / `ON UPDATE`, NOT NULL, UNIQUE, CHECK, DEFAULT
-- [ ] Seizure start < end; seizure end ≤ recording duration
-- [ ] `sex IN ('F','M','U')`; `age_years BETWEEN 0 AND 120` (CHECK)
-- [ ] At least 3 testable business rules, each enforced by a constraint
+- [x] PK, FK with `ON DELETE` / `ON UPDATE`, NOT NULL, UNIQUE, CHECK, DEFAULT
+- [x] Seizure start < end; seizure end ≤ recording duration
+- [x] `sex IN ('F','M','U')`; `age_years BETWEEN 0 AND 120` (CHECK)
+- [x] At least 3 testable business rules, each enforced by a constraint
 
 ### Security (Ch. 16)
 - [ ] Roles: `admin`, `medical_user`, `developer` (see matrix above)

@@ -80,18 +80,6 @@ class Interface:
                 commit_message=f"Add {patientPath.name}",
             )
 
-    def delete_npy(self, patient_id: int | str) -> None:
-        """Delete Processed_signals/patient_<id>.npy from the Hub (the DB is not touched)."""
-        from huggingface_hub import CommitOperationDelete
-
-        name = f"patient_{patient_id}.npy"
-        self._writer().create_commit(
-            repo_id=self.config["HF_REPO_ADDRESS"],
-            repo_type="dataset",
-            operations=[CommitOperationDelete(path_in_repo=f"{self.config['HF_PROCESSED_PATH']}{name}")],
-            commit_message=f"Delete {name}",
-        )
-
     def publish(self) -> None:
         """
         Rewrite the dataset card, then upload the local dataset in one commit.
