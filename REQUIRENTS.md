@@ -177,14 +177,14 @@ The PostgreSQL server is where the queries are run. It holds metadata only and d
 - [x] At least 3 testable business rules, each enforced by a constraint
 
 ### Security (Ch. 16)
-- [ ] Roles: `admin`, `medical_user`, `developer` (see matrix above)
-- [ ] Personal data encrypted
-- [ ] Developer has no privilege at all on `patient_identity`
+- [x] Roles: `admin`, `medical_user`, `developer` (see matrix above)
+- [x] Personal data encrypted
+- [x] Developer has no privilege at all on `patient_identity`
 
 ### SQL
-- [ ] Scripts in execution order: CREATE → INSERT (sample data) → UPDATE → DELETE
+- [x] Scripts in execution order: CREATE → INSERT (sample data) → UPDATE → DELETE
 - [ ] Advanced queries (joins, GROUP BY, subqueries, window functions), each answering a business question, with an output screenshot
-- [ ] Labeling logic (window → seizure / no seizure) as a SQL view
+- [x] Labeling logic (window → seizure / no seizure) as a SQL view
 
 ## Report & evidence: Rubric Step 5 (20) + oral
 - [ ] One-page executive summary
