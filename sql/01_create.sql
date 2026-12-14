@@ -71,3 +71,22 @@ $$;
 CREATE TRIGGER seizure_within_recording
 BEFORE INSERT OR UPDATE OF recording_id, end_s ON public.seizure_annotation
 FOR EACH ROW EXECUTE FUNCTION public.seizure_within_recording();
+
+
+-- Labels for training: each recording cut into 1 s windows, one row per window, is_seizure if the window overlaps any
+-- seizure. Same windows as DefaultPreprocess (src/utils/Process.py): the trailing incomplete window is dropped.
+-- shortcut: window length fixed at 1 s here; keep it equal to windows_sizes in configs/DataProcessor.yaml.
+CREATE VIEW public.window_label AS
+SELECT r.recording_id,
+       r.patient_id,
+       w.window_index,
+       w.window_index     AS start_s,
+       w.window_index + 1 AS end_s,
+       EXISTS (
+           SELECT 1 FROM public.seizure_annotation s
+           WHERE s.recording_id = r.recording_id
+             AND s.start_s < w.window_index + 1
+             AND s.end_s > w.window_index
+       ) AS is_seizure
+FROM public.recording r
+CROSS JOIN LATERAL generate_series(0, floor(r.duration_s)::int - 1) AS w(window_index);
