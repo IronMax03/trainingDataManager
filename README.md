@@ -32,6 +32,12 @@ TDM_DATA_KEY="..."
 ```
 Everyone uses the same key: share it privately, never in the repo. Without it the personal data can't be read again, so keep a copy somewhere safe. To make a new one: `python -c "import secrets; print(secrets.token_urlsafe(32))"`. Developers don't need it.
 
+The signal files are on Hugging Face. Put the access tokens in the same `.env` (the write token is needed to add or remove files):
+``` bash
+HUGGINGFACE_READ_TOKEN="..."
+HUGGINGFACE_READ_WRITE_TOKEN="..."
+```
+
 ## CLI (work in progress)
 Install the `tdm` command once, inside the virtual environment:
 ```bash
@@ -48,6 +54,11 @@ Setting up user management on a new database (once, after the groups exist):
 3. Make yourself admin: `adduser <your name> admin`. Then log in as yourself from now on.
 
 Admins and medical users add patients with `addpatient`. It asks for the sex (stored as is, for machine learning) and the personal details: name, address, date of birth, hospital number (stored encrypted with `TDM_DATA_KEY`).
+
+Signals:
+- `addrecording <patient id> <file.edf>` / `removerecording <recording id>` (admin, medical_user): the recording's details and seizures go to the database, its signal to the patient's parquet file on Hugging Face. Seizures are read from the CHB-MIT summary file next to the .edf (e.g. `chb01-summary.txt`).
+- `addnpy <patient id> <file.npy>` / `removenpy <patient id>` (admin, developer): processed files, on Hugging Face only.
+- `download [folder]` (everyone, default folder `downloads`): the database tables as parquet files, plus all signal files. Admins and medical users also get the personal data, decrypted. `downloads/` is git-ignored: never upload it.
 
 How the CLI works: [docs/cli.md](docs/cli.md). What it needs from the database, the .edf conversion and Hugging Face: [docs/cli-interfaces.md](docs/cli-interfaces.md).
 

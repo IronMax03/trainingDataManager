@@ -14,6 +14,9 @@ tdm = "tdm.__main__:main"
 [tool.hatch.build.targets.wheel]
 packages = ["src/tdm"]
 
+[tool.hatch.build]
+dev-mode-dirs = ["src", "src/utils"]   # pip install -e . : tdm can use the code in src/utils
+
 [tool.pytest.ini_options]
 pythonpath = ["src", "src/utils"]   # src/utils: its modules import each other by bare name
 testpaths = ["tests"]

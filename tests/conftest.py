@@ -1,5 +1,6 @@
 import io
 import os
+import shutil
 from pathlib import Path
 
 import psycopg
@@ -8,10 +9,12 @@ from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict
 
 from tdm.db import PROJECT_ROLES, login, server_address
+from tdm.hub import Hub, HubError
 from tdm.shell import Shell
 
 USER_FUNCTIONS = Path(__file__).parent.parent / "sql" / "03_user_management.sql"
 PLACEHOLDER_TABLES = Path(__file__).parent / "placeholder_tables.sql"
+TABLES = "seizure_annotation, recording, patient_identity, patient"
 
 # Tests use the throwaway PostgreSQL from compose.yaml, never the shared Neon database.
 TEST_DATABASE_URL = os.environ.get(
@@ -105,16 +108,16 @@ def dave(groups, test_db_url: str) -> tuple[str, str]:
 
 @pytest.fixture
 def patient_tables(groups, test_db_url: str):
-    """The patient tables (stand-ins from placeholder_tables.sql, with their permissions) and pgcrypto."""
+    """The project's tables (stand-ins from placeholder_tables.sql, with their permissions) and pgcrypto."""
     with psycopg.connect(test_db_url, autocommit=True) as conn:
-        conn.execute("DROP TABLE IF EXISTS patient_identity, patient")   # in case an earlier run was stopped
+        conn.execute(f"DROP TABLE IF EXISTS {TABLES}")   # in case an earlier run was stopped
         conn.execute(PLACEHOLDER_TABLES.read_text())
 
     yield
 
     with psycopg.connect(test_db_url, autocommit=True) as conn:
         conn.execute("SET lock_timeout = '5s'")   # fail, don't hang, if a test left a transaction open
-        conn.execute("DROP TABLE patient_identity, patient")
+        conn.execute(f"DROP TABLE {TABLES}")
 
 
 @pytest.fixture
@@ -192,3 +195,53 @@ def numbers(alice, test_db_url: str):
     with psycopg.connect(test_db_url, autocommit=True) as conn:
         conn.execute("SET lock_timeout = '5s'")
         conn.execute("DROP TABLE numbers")
+
+
+class FakeHub(Hub):
+    """Hugging Face as a local folder, so the tests never go online. Same methods as tdm.hub.Hub."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.raw_dir, self.npy_dir = "raw_signals/", "Processed_signals/"
+        self.broken = False   # True: uploads fail, as when the network is down
+        self.after_upload = lambda: None   # what else happens right after an upload (in a test)
+
+    def file(self, path_in_repo: str) -> Path:
+        return self.root / path_in_repo
+
+    def download(self, path_in_repo: str, folder: Path) -> Path | None:
+        if not self.file(path_in_repo).exists():
+            return None
+        target = folder / path_in_repo
+        target.parent.mkdir(parents=True, exist_ok=True)
+        return shutil.copyfile(self.file(path_in_repo), target)
+
+    def upload(self, file: Path, path_in_repo: str) -> None:
+        if self.broken:
+            raise ConnectionError("Hugging Face can't be reached")
+        self.file(path_in_repo).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(file, self.file(path_in_repo))
+        self.after_upload()
+
+    def delete(self, path_in_repo: str) -> None:
+        if not self.file(path_in_repo).exists():
+            raise HubError(f"There is no {path_in_repo} on Hugging Face.")
+        self.file(path_in_repo).unlink()
+
+    def download_signals(self, folder: Path) -> None:
+        shutil.copytree(self.root, folder, dirs_exist_ok=True)
+
+
+@pytest.fixture
+def hub(tmp_path: Path, monkeypatch) -> FakeHub:
+    """The fake Hugging Face that the tdm commands use in this test."""
+    fake = FakeHub(tmp_path / "hub")
+    monkeypatch.setattr("tdm.shell.Hub", lambda write=False: fake)
+    return fake
+
+
+@pytest.fixture
+def patient(patient_tables, test_db_url: str) -> int:
+    """Patient 1 (sex F, no recordings yet)."""
+    with psycopg.connect(test_db_url) as conn:
+        return conn.execute("INSERT INTO patient (sex) VALUES ('F') RETURNING patient_id").fetchone()[0]
