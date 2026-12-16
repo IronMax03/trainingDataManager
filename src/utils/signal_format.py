@@ -20,27 +20,22 @@ def recording_rates(path: Path) -> dict[str, str]:
 def sampling_rate(path: Path, record_ids: pl.Series, patients_path: Path) -> int:
     """A single .npy array needs the same number of samples in every window."""
     ids = record_ids.unique().to_list()
-    if not ids or any(not isinstance(key, str) or not key for key in ids):
-        raise ValueError("Expected at least one recording with a valid record_id.")
+    if not ids or any(not isinstance(key, str) or "_" not in key for key in ids):
+        raise ValueError("Expected recording IDs in <subject>_<recording> format.")
 
-    metadata = recording_rates(path)
-    rates = {int(metadata[RATE_PREFIX + key]) for key in ids if RATE_PREFIX + key in metadata}
-    missing = [key for key in ids if RATE_PREFIX + key not in metadata]
-    if missing:
-        if all(key.isdecimal() for key in missing):
-            # Older CLI downloads have numeric recording IDs and no footer entries.
-            table = path.parent.parent / "recordings.parquet"
-            if not table.is_file():
-                raise ValueError("Use tdm download to get recordings.parquet alongside raw_signals/.")
-            rows = pl.read_parquet(table, columns=["recording_id", "sample_rate_hz"])
-            rates.update(_lookup(rows, "recording_id", [int(key) for key in missing], "sample_rate_hz"))
-        elif any(key.isdecimal() or key.startswith("patient_") for key in missing) or rates:
+    if any(key.startswith("patient_") for key in ids):
+        metadata = recording_rates(path)
+        if any(RATE_PREFIX + key not in metadata for key in ids):
             raise ValueError("Incomplete sampling rate metadata or mixed recording formats.")
-        else:
-            # Original CHB-MIT imports use IDs such as chb01_03 and a rate per patient.
-            patients = pl.read_parquet(patients_path, columns=["id", "sampling_rate"])
-            subjects = {key.rsplit("_", 1)[0] for key in missing}
-            rates.update(_lookup(patients, "id", list(subjects), "sampling_rate"))
+        rates = {int(metadata[RATE_PREFIX + key]) for key in ids}
+    else:
+        # CHB-MIT imports use IDs such as chb01_03 and a rate per patient.
+        subjects = {key.rsplit("_", 1)[0] for key in ids}
+        patients = pl.read_parquet(patients_path, columns=["id", "sampling_rate"])
+        matches = patients.filter(pl.col("id").is_in(list(subjects)))
+        if matches["id"].n_unique() != len(subjects) or matches["sampling_rate"].null_count():
+            raise ValueError("Missing sampling_rate for one or more recordings.")
+        rates = set(matches["sampling_rate"].to_list())
 
     if len(rates) != 1:
         raise ValueError("Recordings have different sampling rates. Process them separately.")
@@ -48,10 +43,3 @@ def sampling_rate(path: Path, record_ids: pl.Series, patients_path: Path) -> int
     if rate <= 0:
         raise ValueError("The sampling rate must be positive.")
     return rate
-
-
-def _lookup(table: pl.DataFrame, key: str, ids: list, column: str) -> set[int]:
-    matches = table.filter(pl.col(key).is_in(ids))
-    if matches[key].n_unique() != len(ids) or matches[column].null_count():
-        raise ValueError(f"Missing {column} for one or more recordings.")
-    return set(matches[column].to_list())

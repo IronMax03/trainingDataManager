@@ -52,7 +52,6 @@ DataProcessor().preprocess("downloads/raw_signals/patient_42.parquet")
 Replace 42 with the patient ID. The output is `patient_42.npy` next to the Parquet file. All recordings in one array must have the same sample rate.
 
 - The CLI saves each rate in the Parquet footer (e.g. `tdm.sample_rate_hz.patient_42_7`). This keeps it out of the signal channels.
-- For older numeric IDs, keep `recordings.parquet` beside the `raw_signals/` directory from `tdm`'s `download` command. The processor looks up each recording there. The CLI can still remove an older recording by its numeric ID.
 - CHB-MIT imports such as `chb01_03` still use the configured `patients.parquet` and the subject ID `chb01`.
 
 Seizures: the CLI reads them from the CHB-MIT summary file next to the .edf (`chb01-summary.txt`), with the same patterns as your `import_seizures`.

@@ -62,13 +62,12 @@ def add_to_parquet(edf: Path, parquet: Path, patient_id: int, recording_id: int,
 
 
 def remove_from_parquet(parquet: Path, target: Path, patient_id: int, recording_id: int) -> tuple[int, int]:
-    """Match the exact new or legacy CLI ID, leaving bulk imports and other recordings alone."""
+    """Remove only the requested CLI recording, leaving bulk imports and other recordings alone."""
     rows = pl.read_parquet(parquet)
-    ids = [cli_record_id(patient_id, recording_id), str(recording_id)]
-    rest = rows.filter(~pl.col("record_id").is_in(ids).fill_null(False))
+    record_id = cli_record_id(patient_id, recording_id)
+    rest = rows.filter(pl.col("record_id").ne_missing(record_id))
     rates = recording_rates(parquet)
-    for key in ids:
-        rates.pop(RATE_PREFIX + key, None)
+    rates.pop(RATE_PREFIX + record_id, None)
     _write(rest, target, DataProcessor(), rates)
     return rows.height - rest.height, rest.height
 

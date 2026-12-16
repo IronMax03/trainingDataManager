@@ -53,7 +53,9 @@ def data(patient_tables, hub, test_db_url, monkeypatch):
                      " VALUES (1, 'chb01_01.edf', repeat('a', 64), 3600, 256, 23, 11)")
         conn.execute("INSERT INTO seizure_annotation (recording_id, start_s, end_s) VALUES (1, 2996, 3036)")
     hub.file("raw_signals").mkdir(parents=True)
-    pl.DataFrame({"record_id": ["1"], "file": ["recording_1.edf"], "C1": [0.5]}).write_parquet(hub.file("raw_signals/patient_1.parquet"))
+    pl.DataFrame({"record_id": ["patient_1_1"], "file": ["patient_1_1.edf"], "C1": [0.5]}).write_parquet(
+        hub.file("raw_signals/patient_1.parquet"), metadata={"tdm.sample_rate_hz.patient_1_1": "256"}
+    )
 
 
 def test_developers_download_without_personal_data(run_as, dave, data, tmp_path, monkeypatch):

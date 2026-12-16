@@ -116,23 +116,11 @@ def test_developer_can_preprocess_cli_download(run, run_as, dave, hub, patient, 
     np.testing.assert_allclose(windows[4:, 0].ravel(), pl.read_parquet(raw)["FP1-F7"][32:].to_numpy())
 
 
-def test_old_and_new_cli_recordings_together(run, run_as, dave, hub, patient, edf, other_edf, age, tmp_path):
-    run(f"addrecording 1 {edf}")
-    raw = hub.file("raw_signals/patient_1.parquet")
-    # Restore the old format, with no sampling rate in the Parquet footer.
-    pl.read_parquet(raw).with_columns(record_id=pl.lit("1"), file=pl.lit("recording_1.edf")).write_parquet(raw)
-    with pytest.raises(ValueError, match="recordings.parquet"):
+def test_cli_recording_requires_its_sampling_rate(tmp_path):
+    raw = tmp_path / "patient_1.parquet"
+    pl.DataFrame({"record_id": ["patient_1_1"], "file": ["patient_1_1.edf"], "C1": [0.5]}).write_parquet(raw)
+    with pytest.raises(ValueError, match="Incomplete sampling rate metadata"):
         DataProcessor().preprocess(raw)
-
-    run(f"addrecording 1 {other_edf}")
-    folder = tmp_path / "download"
-    run_as(*dave)(f"download {folder}")
-    local = folder / "raw_signals/patient_1.parquet"
-    assert np.load(DataProcessor().preprocess(local)).shape == (8, 2, 8)
-
-    assert run("removerecording 1") == "Removed recording 1 of patient 1.\n"
-    assert set(pl.read_parquet(raw)["record_id"]) == {"patient_1_2"}
-    assert np.load(DataProcessor().preprocess(raw)).shape == (4, 2, 8)
 
 
 def test_multiple_rates_do_not_silently_use_the_first(run, hub, patient, edf, age, tmp_path):
