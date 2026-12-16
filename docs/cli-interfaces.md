@@ -39,14 +39,28 @@ What the roles script needs for this:
 
 ## Converting .edf files (`src/utils/DataProcessing.py`)
 
-The CLI uses `DataProcessor._load_edf_file` (first recording of a patient) and `DataProcessor._add_recording` (the next ones). It passes the database's `recording_id` as `record_id`, and converts a temporary copy named `recording_<id>.edf`, so the original file name never goes into the parquet file. If you rename these methods, tell me.
+The CLI uses `DataProcessor._load_edf_file` for both the first recording and later ones. The ID follows the bulk importer's `<subject>_<recording>` pattern. For patient 42 and recording 7, the Parquet rows contain `record_id = patient_42_7` and `file = patient_42_7.edf`. Only the temporary copy uses this name. The original filename stays out of the signal file. The final number is the PostgreSQL `recording_id` used by seizures and the `removerecording 7` command.
+
+To convert a downloaded signal after `pip install -e .`, run this in Python from the directory containing `downloads/`:
+
+```python
+from utils.DataProcessing import DataProcessor
+
+DataProcessor().preprocess("downloads/raw_signals/patient_42.parquet")
+```
+
+Replace 42 with the patient ID. The output is `patient_42.npy` next to the Parquet file. All recordings in one array must have the same sample rate.
+
+- The CLI saves each rate in the Parquet footer (e.g. `tdm.sample_rate_hz.patient_42_7`). This keeps it out of the signal channels.
+- For older numeric IDs, keep `recordings.parquet` beside the `raw_signals/` directory from `tdm`'s `download` command. The processor looks up each recording there. The CLI can still remove an older recording by its numeric ID.
+- CHB-MIT imports such as `chb01_03` still use the configured `patients.parquet` and the subject ID `chb01`.
 
 Seizures: the CLI reads them from the CHB-MIT summary file next to the .edf (`chb01-summary.txt`), with the same patterns as your `import_seizures`.
 
 Open points:
 - The signal is stored as float64; `REQUIRENTS.md` says float16.
 - `export_all` and `Interface.addPatient` name files `patient_0.parquet`, `patient_1.parquet`... by position. The CLI names them by the database's `patient_id`, so data imported in bulk should use those IDs too, or it can overwrite a patient's file.
-- `_add_recording` can't add a recording whose channels differ from the patient's earlier ones (some CHB-MIT patients change montage).
+- A patient file still needs matching channel names and order across recordings (some CHB-MIT patients change montage).
 
 ## Hugging Face
 

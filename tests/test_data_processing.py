@@ -49,6 +49,12 @@ def test_preprocess_default_output_next_to_input(processor: DataProcessor, signa
     assert np.load(out).shape == (2, 2, 2)
 
 
+def test_missing_patient_rate_is_explained(processor: DataProcessor, signal: Path):
+    pl.read_parquet(signal).with_columns(record_id=pl.lit("chb99_2")).write_parquet(signal)
+    with pytest.raises(ValueError, match="Missing sampling_rate"):
+        processor.preprocess(signal)
+
+
 def test_import_seizures(tmp_path: Path):
     (tmp_path / "chb01").mkdir()
     (tmp_path / "chb01" / "chb01-summary.txt").write_text(

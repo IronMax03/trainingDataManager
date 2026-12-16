@@ -4,6 +4,7 @@ from pathlib import Path
 import polars as pl
 
 from config_manager import ConfigManager
+from signal_format import sampling_rate
 
 
 class DataProcessor:
@@ -48,7 +49,7 @@ class DataProcessor:
         return patients["id"], patients.join(pl.from_dicts(summaries), on="id", how="left")
 
 
-    def _load_edf_file(self, path: Path, id:str, dataframe:pl.DataFrame | pl.LazyFrame = None, isLazy:bool = False) -> pl.DataFrame | pl.LazyFrame:
+    def _load_edf_file(self, path: Path, id:str, dataframe:pl.DataFrame | pl.LazyFrame | None = None, isLazy:bool = False) -> pl.DataFrame | pl.LazyFrame:
         """
             Load edf into a polars DataFrame.
         """
@@ -147,8 +148,7 @@ class DataProcessor:
         from numpy import save as npsave
 
         df = pl.read_parquet(patientPath)
-        pid = df["record_id"][0].rsplit("_", 1)[0]
-        fs = pl.read_parquet(self.patients_path).filter(pl.col("id") == pid)["sampling_rate"][0]
+        fs = sampling_rate(Path(patientPath), df["record_id"], self.patients_path)
 
         windows = processingScript.process(df, fs, self.window_size)
         size = int(fs * self.window_size)

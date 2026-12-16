@@ -3,12 +3,16 @@
 import hashlib
 from decimal import Decimal
 from pathlib import Path
+from typing import LiteralString
 
 import numpy as np
 import polars as pl
 import psycopg
 import pyedflib
 import pytest
+
+from tdm.recordings import add_to_parquet
+from utils.DataProcessing import DataProcessor
 
 
 def write_edf(path: Path, offset: float = 0, seconds: int = 4, rate: int = 8) -> Path:
@@ -43,7 +47,7 @@ def age(monkeypatch):
     monkeypatch.setattr("builtins.input", lambda prompt="": "11")
 
 
-def query(test_db_url: str, sql: str) -> list[tuple]:
+def query(test_db_url: str, sql: LiteralString) -> list[tuple]:
     with psycopg.connect(test_db_url) as conn:
         return conn.execute(sql).fetchall()
 
@@ -64,9 +68,10 @@ def test_adding_a_recording(run, hub, patient, edf, age, test_db_url):
     assert query(test_db_url, "SELECT raw_file_path FROM patient") == [("raw_signals/patient_1.parquet",)]
 
     rows = signal(hub)
+    assert rows is not None
     assert rows.height == 4 * 8
-    assert set(rows["record_id"]) == {"1"}           # tagged with the recording ID
-    assert set(rows["file"]) == {"recording_1.edf"}  # not the original file name
+    assert set(rows["record_id"]) == {"patient_1_1"}
+    assert set(rows["file"]) == {"patient_1_1.edf"}  # not the original file name
 
 
 def test_a_second_recording_goes_into_the_same_file(run, hub, patient, edf, other_edf, age):
@@ -74,7 +79,72 @@ def test_a_second_recording_goes_into_the_same_file(run, hub, patient, edf, othe
 
     assert run(f"addrecording 1 {other_edf}") == \
         "Added recording 2 to patient 1 (no seizure list found next to the file).\n"
-    assert signal(hub)["record_id"].value_counts().sort("record_id").rows() == [("1", 32), ("2", 32)]
+    rows = signal(hub)
+    assert rows is not None
+    assert rows["record_id"].value_counts().sort("record_id").rows() == [("patient_1_1", 32), ("patient_1_2", 32)]
+
+
+def test_cli_and_bulk_import_give_identical_windows(edf, tmp_path):
+    processor = DataProcessor()
+    processor.patients_path = tmp_path / "patients.parquet"
+    pl.DataFrame({"id": ["chb01"], "sampling_rate": [8]}).write_parquet(processor.patients_path)
+    bulk = tmp_path / "bulk.parquet"
+    original = processor._load_edf_file(edf, "chb01_03")
+    assert isinstance(original, pl.DataFrame)
+    original.write_parquet(bulk)
+
+    cli = tmp_path / "patient_42.parquet"
+    add_to_parquet(edf, cli, patient_id=42, recording_id=7, sample_rate_hz=8)
+    rows = pl.read_parquet(cli)
+    assert set(rows["record_id"]) == {"patient_42_7"}
+    assert set(rows["file"]) == {"patient_42_7.edf"}
+    np.testing.assert_array_equal(np.load(processor.preprocess(cli)), np.load(processor.preprocess(bulk)))
+
+
+def test_developer_can_preprocess_cli_download(run, run_as, dave, hub, patient, edf, other_edf, age, tmp_path):
+    run(f"addrecording 1 {edf}")
+    run(f"addrecording 1 {other_edf}")
+    folder = tmp_path / "download"
+    assert "(without personal data)" in run_as(*dave)(f"download {folder}")
+    raw = folder / "raw_signals/patient_1.parquet"
+
+    processor = DataProcessor()
+    processor.patients_path = tmp_path / "no-bulk-import.parquet"
+    windows = np.load(processor.preprocess(raw))
+    assert windows.shape == (8, 2, 8)  # 2 recordings x 4 seconds, 2 channels, 8 Hz
+    np.testing.assert_allclose(windows[:4, 0].ravel(), pl.read_parquet(raw)["FP1-F7"][:32].to_numpy())
+    np.testing.assert_allclose(windows[4:, 0].ravel(), pl.read_parquet(raw)["FP1-F7"][32:].to_numpy())
+
+
+def test_old_and_new_cli_recordings_together(run, run_as, dave, hub, patient, edf, other_edf, age, tmp_path):
+    run(f"addrecording 1 {edf}")
+    raw = hub.file("raw_signals/patient_1.parquet")
+    # Restore the old format, with no sampling rate in the Parquet footer.
+    pl.read_parquet(raw).with_columns(record_id=pl.lit("1"), file=pl.lit("recording_1.edf")).write_parquet(raw)
+    with pytest.raises(ValueError, match="recordings.parquet"):
+        DataProcessor().preprocess(raw)
+
+    run(f"addrecording 1 {other_edf}")
+    folder = tmp_path / "download"
+    run_as(*dave)(f"download {folder}")
+    local = folder / "raw_signals/patient_1.parquet"
+    assert np.load(DataProcessor().preprocess(local)).shape == (8, 2, 8)
+
+    assert run("removerecording 1") == "Removed recording 1 of patient 1.\n"
+    assert set(pl.read_parquet(raw)["record_id"]) == {"patient_1_2"}
+    assert np.load(DataProcessor().preprocess(raw)).shape == (4, 2, 8)
+
+
+def test_multiple_rates_do_not_silently_use_the_first(run, hub, patient, edf, age, tmp_path):
+    run(f"addrecording 1 {edf}")
+    faster = write_edf(tmp_path / "faster.edf", rate=16)
+    run(f"addrecording 1 {faster}")
+    raw = hub.file("raw_signals/patient_1.parquet")
+    with pytest.raises(ValueError, match="different sampling rates"):
+        DataProcessor().preprocess(raw)
+    assert not raw.with_suffix(".npy").exists()
+    run("removerecording 1")
+    assert np.load(DataProcessor().preprocess(raw)).shape == (4, 2, 16)
 
 
 def test_the_same_file_cannot_be_added_twice(run, hub, patient, edf, age, test_db_url):
@@ -84,7 +154,8 @@ def test_the_same_file_cannot_be_added_twice(run, hub, patient, edf, age, test_d
     assert out.startswith("Error: duplicate key value violates unique constraint")
     assert out.endswith("Rolled back: nothing was saved.\n")
     assert query(test_db_url, "SELECT count(*) FROM recording") == [(1,)]
-    assert signal(hub).height == 32
+    rows = signal(hub)
+    assert rows is not None and rows.height == 32
 
 
 def test_nothing_is_saved_if_the_upload_fails(run, hub, patient, edf, age, test_db_url):
@@ -164,7 +235,12 @@ def test_removing_a_recording(run, hub, patient, edf, other_edf, age, test_db_ur
     assert run("removerecording 1") == "Removed recording 1 of patient 1.\n"
     assert query(test_db_url, "SELECT recording_id FROM recording") == [(2,)]
     assert query(test_db_url, "SELECT count(*) FROM seizure_annotation") == [(0,)]   # its seizure went with it
-    assert set(signal(hub)["record_id"]) == {"2"}
+    rows = signal(hub)
+    assert rows is not None
+    assert set(rows["record_id"]) == {"patient_1_2"}
+    path = hub.file("raw_signals/patient_1.parquet")
+    assert "tdm.sample_rate_hz.patient_1_1" not in pl.read_parquet_metadata(path)
+    assert np.load(DataProcessor().preprocess(path)).shape == (4, 2, 8)
 
 
 def test_removing_the_last_recording_deletes_the_file(run, hub, patient, edf, age, test_db_url):

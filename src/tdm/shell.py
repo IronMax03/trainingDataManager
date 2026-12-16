@@ -567,7 +567,7 @@ class Shell(cmd.Cmd):
                 new = Path(tmp) / "new.parquet"
                 if old:
                     shutil.copyfile(old, new)
-                add_to_parquet(edf, new, recording_id)
+                add_to_parquet(edf, new, patient_id, recording_id, info["sample_rate_hz"])
                 undo.append(lambda: hub.restore(path, old))
                 hub.upload(new, path)
                 return recording_id
@@ -608,7 +608,7 @@ class Shell(cmd.Cmd):
                 patient_id, path = row[0], hub.raw_path(row[0])
                 old = hub.download(path, Path(tmp))
                 new = Path(tmp) / "new.parquet"
-                removed, left = remove_from_parquet(old, new, recording_id) if old else (0, 0)
+                removed, left = remove_from_parquet(old, new, patient_id, recording_id) if old else (0, 0)
                 if not removed:
                     raise Refused(f"The signal of recording {recording_id} isn't in {path} on Hugging Face.")
                 if not left:   # nothing else in the file: it is deleted

@@ -12,6 +12,7 @@ import pyedflib
 
 # The conversion code in src/utils (pip install -e . makes it importable: see dev-mode-dirs in pyproject.toml)
 from DataProcessing import DataProcessor
+from signal_format import RATE_PREFIX, cli_record_id, recording_rates
 
 
 def edf_info(edf: Path) -> dict:
@@ -43,29 +44,35 @@ def sha256_of(path: Path) -> str:
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def add_to_parquet(edf: Path, parquet: Path, recording_id: int) -> None:
-    """Add the recording's signal to the patient's parquet file (made if it doesn't exist yet), each row
-    tagged with the recording ID. A temporary copy named recording_<id>.edf is converted and then
-    deleted, so the original file name (which could contain a name) never goes into the parquet file."""
+def add_to_parquet(edf: Path, parquet: Path, patient_id: int, recording_id: int, sample_rate_hz: int) -> None:
+    """Append a recording using the same subject_recording pattern as the bulk importer."""
     processor = DataProcessor()
+    record_id = cli_record_id(patient_id, recording_id)
+    rates = recording_rates(parquet) if parquet.exists() else {}
+    rates[RATE_PREFIX + record_id] = str(sample_rate_hz)
+
+    # The EDF reader stores the file name in every row. Only give it a pseudonymous name.
     with tempfile.TemporaryDirectory() as tmp:
-        copy = Path(tmp) / f"recording_{recording_id}.edf"
+        copy = Path(tmp) / f"{record_id}.edf"
         shutil.copyfile(edf, copy)
-        if parquet.exists():
-            processor._add_recording(copy, parquet, str(recording_id))
-        else:
-            signal = processor._load_edf_file(copy, str(recording_id))
-            _write(signal, parquet, processor)
+        previous = pl.read_parquet(parquet) if parquet.exists() else None
+        signal = processor._load_edf_file(copy, record_id, previous)
+        assert isinstance(signal, pl.DataFrame)  # eager by default
+        _write(signal, parquet, processor, rates)
 
 
-def remove_from_parquet(parquet: Path, target: Path, recording_id: int) -> tuple[int, int]:
-    """Write the patient's parquet file without the recording's rows to target.
-    Gives how many rows were removed, and how many are left."""
+def remove_from_parquet(parquet: Path, target: Path, patient_id: int, recording_id: int) -> tuple[int, int]:
+    """Match the exact new or legacy CLI ID, leaving bulk imports and other recordings alone."""
     rows = pl.read_parquet(parquet)
-    rest = rows.filter(pl.col("record_id").ne_missing(str(recording_id)))
-    _write(rest, target, DataProcessor())
+    ids = [cli_record_id(patient_id, recording_id), str(recording_id)]
+    rest = rows.filter(~pl.col("record_id").is_in(ids).fill_null(False))
+    rates = recording_rates(parquet)
+    for key in ids:
+        rates.pop(RATE_PREFIX + key, None)
+    _write(rest, target, DataProcessor(), rates)
     return rows.height - rest.height, rest.height
 
 
-def _write(table: pl.DataFrame, parquet: Path, processor: DataProcessor) -> None:
-    table.write_parquet(parquet, compression=processor.compression_type, compression_level=processor.compression_level)
+def _write(table: pl.DataFrame, path: Path, processor: DataProcessor, rates: dict[str, str]) -> None:
+    table.write_parquet(path, compression=processor.compression_type,
+                        compression_level=processor.compression_level, metadata=rates)
