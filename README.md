@@ -38,12 +38,18 @@ HUGGINGFACE_READ_TOKEN="..."
 HUGGINGFACE_READ_WRITE_TOKEN="..."
 ```
 
-## CLI (work in progress)
-Install the `tdm` command once, inside the virtual environment:
+## Terminal interface and command prompt
+
+After installing the requirements, install the command once inside the virtual environment.
+
 ```bash
 pip install -e .
-tdm
 ```
+
+Run `tdm ui` for the full-screen terminal interface with clickable controls and keyboard shortcuts. Run `tdm` for the original command prompt. The equivalent module commands are `python -m tdm ui` and `python -m tdm`.
+
+Both use the same PostgreSQL account and file storage. On a new database, complete the setup below in the command prompt first. See [Using the terminal interface](docs/cli.md#using-the-terminal-interface) for the screens and shortcuts.
+
 `tdm` takes the database address from `DATABASE_URL` in `.env`, then asks for your own PostgreSQL username and password (the ones inside the URL are not used). Type `help` to see the commands.
 
 Users are managed inside `tdm` by an admin: `users`, `adduser <name> <group>`, `setgroup <name> <group>`, `removeuser <name>` (groups: `admin`, `medical_user`, `developer`).
@@ -61,7 +67,7 @@ Signals:
 - `addnpy <patient id> <file.npy>` / `removenpy <patient id>` (admin, developer): processed files, on Hugging Face only.
 - `download [folder]` (everyone, default folder `downloads`): the database tables as parquet files, plus all signal files. Admins and medical users also get the personal data, decrypted. `downloads/` is git-ignored: never upload it.
 
-How the CLI works: [docs/cli.md](docs/cli.md). What it needs from the database, the .edf conversion and Hugging Face: [docs/cli-interfaces.md](docs/cli-interfaces.md).
+See [how both interfaces work](docs/cli.md) and [how they use PostgreSQL, EDF conversion and Hugging Face](docs/cli-interfaces.md).
 
 ## Running the tests
 Some tests need a throwaway PostgreSQL running in Docker. They never touch the Neon database.

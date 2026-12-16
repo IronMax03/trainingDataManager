@@ -1,8 +1,26 @@
-# The CLI (`tdm`)
+# Training Data Manager in the terminal
 
-One prompt for everyone: log in with your own PostgreSQL account, then type commands or SQL at `tdm>`. **PostgreSQL decides who may do what**, not the CLI.
+Run `tdm` for the `tdm>` prompt or `tdm ui` for the full-screen interface. Log in with your own PostgreSQL account. PostgreSQL enforces the permissions in both interfaces.
 
 Setup: [README](../README.md). What the CLI needs from the database, conversion and Hugging Face: [cli-interfaces.md](cli-interfaces.md).
+
+## Using the terminal interface
+
+Start with a terminal at least 80 columns wide and 24 lines tall. Use the mouse in terminals that support mouse reporting. You can also use Tab, Shift+Tab, the arrow keys and Enter. Esc closes a form or returns from a patient to the list.
+
+| Screen | What to do |
+|---|---|
+| Sign in | Enter your PostgreSQL username and password. The address comes from `DATABASE_URL`. |
+| 1 Dashboard | See totals, the percentage of one-second windows with seizures and the 20 newest recordings by ID. Open a recording's patient or download the dataset into a new or empty local folder. |
+| 2 Patients | Filter by ID and open a row. Review recordings and seizure intervals. Admins and medical users can register patients, explicitly reveal personal details and add or remove EDF recordings. Admins and developers can upload, replace or remove processed NPY files. |
+| 3 SQL Console | Edit the example query or load a local SQL file. Ctrl+R runs the entire editor. Results show 200 rows per page. Export writes every row of the last result table to a new CSV or Parquet file. |
+| 4 Users | View the project accounts. Admins can create accounts, change roles and remove other users. |
+
+Press 1–4 outside text fields to switch tabs, or F1–F4. F5 refreshes the current data view. Use Q outside text fields or Ctrl+Q to quit. The interface asks before discarding an open transaction.
+
+A successful SQL run saves changes automatically unless you open a transaction with **Begin** or explicit SQL. Use **Savepoint** and **Rollback to** to undo part of a transaction. Commit or roll back before switching tabs. **Options** controls isolation and read-only mode for new database transactions in this session. File storage is separate. Use the patient screen for changes involving signals.
+
+Both interfaces work on the configured database and file repository. A dataset download by an admin or medical user includes decrypted personal data. Keep downloads and exports private.
 
 ## Status
 
@@ -45,6 +63,9 @@ Steps 5–8 are tested on the database built by `sql/01_create.sql`, `02_roles.s
 - Anyone with the Hugging Face write token can change the files directly, and SQL like `delete from recording` doesn't touch them. Use the commands.
 
 ## Files
+
+- `src/tdm/ui/` contains the Textual screens, forms and terminal styles. The prompt starts without importing Textual.
+- `src/tdm/services/` contains the shared database session, permissions checks, user and patient operations, signal updates, downloads and summary queries.
 
 - `src/tdm/`: `__main__.py` (start), `db.py` (connection), `shell.py` (commands), `results.py` (tables, CSV/parquet), `recordings.py` (.edf and parquet files), `hub.py` (Hugging Face)
 - `sql/03_user_management.sql`: user functions

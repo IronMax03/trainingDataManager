@@ -2,6 +2,7 @@ import io
 import os
 import shutil
 from pathlib import Path
+from typing import LiteralString, cast
 
 import psycopg
 import pytest
@@ -57,7 +58,7 @@ def groups(test_db_url: str):
         conn.execute("CREATE EXTENSION IF NOT EXISTS pgcrypto")   # as postgres: on Neon the owner may, here it may not
         conn.execute("SET ROLE tdm_owner")
         for script in SETUP_SCRIPTS:
-            conn.execute((SQL_DIR / script).read_text())
+            conn.execute(cast(LiteralString, (SQL_DIR / script).read_text()))
 
     yield
 
@@ -131,6 +132,7 @@ def open_shell(groups):
 def typing_into(shell: Shell):
     """type_line("whoami") types one line into the shell and gives back what it printed."""
     def type_line(line: str) -> str:
+        assert isinstance(shell.stdout, io.StringIO)
         shell.stdout.seek(0)
         shell.stdout.truncate()
         shell.onecmd(line)
@@ -228,7 +230,7 @@ class FakeHub(Hub):
 def hub(tmp_path: Path, monkeypatch) -> FakeHub:
     """The fake Hugging Face that the tdm commands use in this test."""
     fake = FakeHub(tmp_path / "hub")
-    monkeypatch.setattr("tdm.shell.Hub", lambda write=False: fake)
+    monkeypatch.setattr("tdm.services.session.Hub", lambda write=False: fake)
     return fake
 
 
@@ -236,4 +238,6 @@ def hub(tmp_path: Path, monkeypatch) -> FakeHub:
 def patient(patient_tables, test_db_url: str) -> int:
     """Patient 1 (sex F, no recordings yet)."""
     with psycopg.connect(test_db_url) as conn:
-        return conn.execute("INSERT INTO patient (sex) VALUES ('F') RETURNING patient_id").fetchone()[0]
+        row = conn.execute("INSERT INTO patient (sex) VALUES ('F') RETURNING patient_id").fetchone()
+        assert row is not None
+        return row[0]

@@ -22,11 +22,11 @@ def server_address() -> str:
     settings = conninfo_to_dict(url)
     settings.pop("user", None)
     settings.pop("password", None)
-    return make_conninfo(**settings)
+    return make_conninfo(**{k: str(v) for k, v in settings.items() if v is not None})
 
 
 def host_of(address: str) -> str:
-    return conninfo_to_dict(address).get("host", "localhost")
+    return str(conninfo_to_dict(address).get("host") or "localhost")
 
 
 def login(address: str, user: str, password: str) -> psycopg.Connection:

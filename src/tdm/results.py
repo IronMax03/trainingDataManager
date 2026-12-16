@@ -10,6 +10,8 @@ SCREEN_ROWS = 50   # longer results show their first and last rows; save them to
 
 def to_table(cursor: psycopg.Cursor) -> pl.DataFrame:
     """The rows of the cursor's current result, as a polars table."""
+    if cursor.description is None:
+        raise ValueError("This statement has no result table.")
     columns = _unique([column.name for column in cursor.description])
     rows = cursor.fetchall()
     try:

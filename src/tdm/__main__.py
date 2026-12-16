@@ -12,6 +12,17 @@ from tdm.shell import Shell
 
 def main() -> int:
     load_dotenv()   # puts DATABASE_URL from .env into the environment
+    if sys.argv[1:] == ["ui"]:
+        try:
+            from tdm.ui.app import TrainingDataApp
+        except ModuleNotFoundError as error:
+            if error.name != "textual":
+                raise
+            print("Install the interface dependencies with pip install -r requirements.txt")
+            return 1
+        TrainingDataApp().run()
+        return 0
+
     print(f"tdm {__version__}")
 
     try:
