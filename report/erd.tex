@@ -1,0 +1,83 @@
+% ERD of sql/01_create.sql in crow's foot notation. Build: pdflatex erd.tex (report.tex includes erd.pdf).
+\documentclass[border=4pt]{standalone}
+\usepackage{tikz}
+\usepackage{array}
+\usepackage[table]{xcolor}
+\usetikzlibrary{positioning}
+
+\definecolor{head}{HTML}{2C4053}
+\definecolor{line}{HTML}{45868B}
+
+% One entity: header row, then key | attribute | type | rule
+\newcommand{\entity}[2]{%
+  \renewcommand{\arraystretch}{1.15}%
+  \begin{tabular}{@{\hspace{3pt}}>{\bfseries}l@{\hspace{5pt}}l@{\hspace{5pt}}l@{\hspace{5pt}}>{\color{black!60}}l@{\hspace{3pt}}}
+    \multicolumn{4}{c}{\cellcolor{head}\color{white}\bfseries #1}\\
+    #2
+  \end{tabular}}
+
+% Crow's foot ends, drawn in local coordinates: the entity edge is at the origin, the line leaves along +y
+\tikzset{
+  one/.pic={\draw[line, thick] (-1.6mm,1.5mm) -- (1.6mm,1.5mm) (-1.6mm,2.6mm) -- (1.6mm,2.6mm);},
+  zeroone/.pic={\draw[line, thick] (-1.6mm,1.5mm) -- (1.6mm,1.5mm);
+                \draw[line, thick, fill=white] (0,3.5mm) circle (0.9mm);},
+  zeromany/.pic={\draw[line, thick] (-1.8mm,0) -- (0,2.4mm) -- (1.8mm,0) (0,0) -- (0,2.4mm);
+                 \draw[line, thick, fill=white] (0,4.1mm) circle (0.9mm);},
+}
+
+% A vertical relationship line: \link{upper entity}{lower entity}{end at upper}{end at lower}{label}
+\newcommand{\link}[5]{%
+  \coordinate (u) at ([xshift=14mm]#1.south west);
+  \coordinate (l) at (u |- #2.north);
+  \draw[rel] (u) -- (l) node[lab, midway, right=1.5mm] {#5};
+  \pic[rotate=180] at (u) {#3};
+  \pic at (l) {#4};}
+
+\begin{document}
+\footnotesize
+\begin{tikzpicture}[
+    ent/.style={draw=line, thick, inner sep=0pt, fill=white},
+    rel/.style={draw=line, thick},
+    lab/.style={font=\scriptsize\itshape, fill=white, inner sep=1.5pt},
+  ]
+
+  \node[ent] (identity) {\entity{PATIENT\_IDENTITY}{
+    PK, FK & patient\_id & int & \\
+           & name\_enc & bytea & encrypted \\
+           & address\_enc & bytea & encrypted, nullable \\
+           & birth\_date\_enc & bytea & encrypted, nullable \\
+           & hospital\_no\_enc & bytea & encrypted, nullable \\
+  }};
+
+  \node[ent, below=14mm of identity.south west, anchor=north west] (patient) {\entity{PATIENT}{
+    PK & patient\_id & int & identity \\
+       & sex & char(1) & F, M, U; default U \\
+    UK & raw\_file\_path & text & nullable \\
+  }};
+
+  \node[ent, below=14mm of patient.south west, anchor=north west] (recording) {\entity{RECORDING}{
+    PK & recording\_id & int & identity \\
+    FK & patient\_id & int & \\
+       & source\_uri & text & \\
+    UK & sha256 & char(64) & 64 hex characters \\
+       & duration\_s & numeric(10,3) & $> 0$ \\
+       & sample\_rate\_hz & int & $> 0$ \\
+       & n\_channels & int & $> 0$ \\
+       & age\_years & int & 0--120, nullable \\
+  }};
+
+  \node[ent, below=14mm of recording.south west, anchor=north west] (seizure) {\entity{SEIZURE\_ANNOTATION}{
+    PK & seizure\_id & int & identity \\
+    FK, UK & recording\_id & int & \\
+    UK & start\_s & numeric(10,3) & $\geq 0$ \\
+       & end\_s & numeric(10,3) & $>$ start\_s, $\leq$ duration\_s \\
+  }};
+
+  % PATIENT 1 -- 0..1 PATIENT_IDENTITY
+  \link{identity}{patient}{zeroone}{one}{identified by}
+  % PATIENT 1 -- 0..N RECORDING (ON DELETE RESTRICT)
+  \link{patient}{recording}{one}{zeromany}{has (on delete restrict)}
+  % RECORDING 1 -- 0..N SEIZURE_ANNOTATION (ON DELETE CASCADE)
+  \link{recording}{seizure}{one}{zeromany}{contains (on delete cascade)}
+\end{tikzpicture}
+\end{document}

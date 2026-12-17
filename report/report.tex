@@ -1,0 +1,1345 @@
+\documentclass[5pt]{article}
+\usepackage{multicol,multirow}
+\usepackage{graphicx} % Required for inserting images
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{xcolor}
+\usepackage{amsmath,esint}
+\usepackage{mathtools}
+\usepackage{relsize}
+\usepackage{mathtools}
+\usepackage{nccmath}
+\usepackage[inline]{enumitem}
+\usepackage{algpseudocode}
+\usepackage{physics}
+\usepackage[frak=esstix]{mathalpha}
+\usepackage{array}
+\usepackage{longtable}
+\usepackage{minted}
+\usepackage{amssymb}
+\usepackage{tabularx}
+\usepackage[toc,page]{appendix}
+
+\setminted{breaklines, fontsize=\footnotesize}
+
+\usepackage{empheq}
+\usepackage{amsfonts}
+
+\definecolor{LightGray}{gray}{0.9}
+
+
+\pagestyle{plain}
+\usepackage[hidelinks]{hyperref}
+
+\begin{document}
+
+%% =====================================================================
+%% COVER (checklist: group letter and all member names on the cover)
+%% =====================================================================
+\vspace*{-2.1cm}
+\noindent\makebox[\linewidth][c]{\begin{minipage}{20.2cm}
+\begin{center}
+    \Large{\textbf{Database Applications: Final project group D}}\\[6 pt]
+    \footnotesize{Maximilien Notz, Adilbek Zhaksygeldi, Daphne Defne Baggio}\hfill\footnotesize{\today}
+    \noindent\rule{20.2cm}{0.4pt}
+\end{center}
+\end{minipage}}
+
+%% =====================================================================
+%% SYSTEM OVERVIEW (Step 5) -- one page, at the front of the report
+%% =====================================================================
+\section*{System Overview}
+% Step 5: one-page executive summary for a non-technical manager.
+\paragraph{What it is.}
+Training Data Manager is a shared store for brain-signal recordings (EEG) used to train software that detects epileptic seizures.
+Hospitals add recordings and mark where the seizures are; machine learning developers download the signals and labels, ready for training.
+
+\paragraph{The problem it solves.}
+Seizure-detection models need many labelled recordings, but these recordings are medical data: they cannot be passed around freely.
+Today they sit in different places, in different formats, with labels kept by hand.
+The system puts them in one place, checks them on the way in, and gives each person only the part of the data their job requires.
+
+\paragraph{Who uses it.}
+\begin{itemize*}[label={}, itemjoin={; }]
+    \item \textbf{Administrators} manage user accounts and can do everything
+    \item \textbf{Medical users} (clinical staff) register patients and add or remove recordings
+    \item \textbf{Developers} read the pseudonymous signals and labels and upload processed training files, but never see who a patient is.
+\end{itemize*}
+
+\paragraph{How patient privacy is protected.}
+Patients are known by a number, never by name, in everything a developer can read.
+Names, addresses, birth dates and hospital numbers are stored encrypted, with a key the database itself does not keep.
+Every user logs in with a personal account, and the database itself (not the application) refuses any action the user's role does not allow.
+The signal files are kept in a private online repository, and the application refuses to upload to it if it is ever made public.
+
+\paragraph{What it delivers.}
+One command downloads a consistent copy of the whole dataset: patient and recording tables, seizure annotations, raw signals and processed files. A database view turns the annotations into a seizure / no-seizure label for every one-second window.
+The same file can't be added twice, and a seizure can't be recorded outside its recording, so the training data stays clean.
+On the sample data (3 patients, 7 hours of EEG), 265 of 25,200 one-second windows contain a seizure (1.05\%).
+
+\paragraph{Cost and infrastructure.}
+The system needs no servers of its own: the database runs on a hosted PostgreSQL service (Neon) and the files on a private Hugging Face repository.
+Users install one Python command-line tool, with an optional full-screen interface.
+
+\paragraph{Limits.}
+The system stores and shares data; it does not detect seizures itself, and it does not replace the hospital's patient record.
+
+%\clearpage
+
+\raggedcolumns
+\begin{multicols}{2}
+\section{Introduction}
+Electroencephalography (EEG) records the electrical activity of the brain and is widely used in neuroscience research and in the diagnosis of epilepsy.
+Machine learning models trained on large sets of annotated EEG recordings can help detect seizures automatically, but only if enough labelled data can be shared with the people who build them.
+
+That data is medical.
+Health data is a special category of personal data under the GDPR (Art.~9)~\cite{gdpr}, and it may only be processed under strict conditions, such as the patient's explicit consent or a scientific-research exemption with safeguards (Art.~9(2)(a) and (j)).
+The signals themselves are not harmless either: as neuroscience progresses, more can be inferred from them, so the privacy risk for patients and study participants keeps growing.
+
+Not everyone in a machine learning project needs the same data.
+Medical staff import recordings and must know who the patient is; a developer needs labelled signals but never the patient's identity.
+The principle of least privilege gives each user access only to what their task requires, which limits the harm of a data leak or of malicious use.
+Pseudonymisation applies the same idea to the data itself: records carry a code instead of a name, and only authorised users can link that code back to a person.
+
+This report presents a database application built on these two principles.
+Section~\ref{sec:requirements} defines the requirements and business rules,
+Section~\ref{sec:design} the database design and its integrity rules,
+Section~\ref{sec:sql} the SQL implementation and the access privileges,
+and Section~\ref{sec:app} the command-line and terminal interfaces through which users work with the data.
+The appendices contain the complete SQL scripts, the data dictionary, the query catalogue and the development log.
+
+
+%% =====================================================================
+%% STEP 1 -- REQUIREMENTS DEFINITION (15 marks)
+%% =====================================================================
+\section{Requirements Definition}\label{sec:requirements}
+
+\subsection{Application Overview}
+% Guideline: business context (organisation, size, activity) and type of system.
+\paragraph{Business context.}
+The system is built for a new start-up of about ten people that develops machine learning models to detect epileptic seizures in EEG signals.
+Like most young companies in this field, it has limited infrastructure: no data centre, no hospital of its own and no IT team, so its engineers train models on rented cloud machines.
+It also has no data of its own: the EEG recordings and the seizure annotations that make them usable come from partner hospitals, whose neurologists record and label them.
+To work together, the start-up and the hospitals need one place where hospital staff can deposit recordings safely, and where the start-up's developers can download labelled, pseudonymised data without ever receiving the patients' identities.
+
+\paragraph{Type of system.}
+A data management and data-sharing system: a PostgreSQL database for metadata and access control, a private file repository for the signals, and a Python command-line and terminal client used by both the hospitals and the start-up.
+
+Our database system facilitates training-data sharing in medical machine learning (electroencephalogram signals in our case). It requires minimal infrastructure and is easy to use for developers (quick import for cloud training). It also respects the inherent privacy needed for medical data. The database gives access to processed data (.npy files) ready for training and the raw signals inside parquet files.
+
+\paragraph{File formats.}
+Recordings arrive as EDF files (European Data Format, \texttt{.edf}), the standard format for medical time series such as EEG: it is what clinical recording systems export and what public datasets such as CHB-MIT~\cite{chbmit} use, and it stores each channel's samples with its label and sampling rate.
+EDF is made for exchange between medical devices, not for analysis, so on import the raw signals are converted to Apache Parquet, a column-based file format.
+Parquet files are compressed (Zstandard, level~15 in \texttt{configs/DataProcessor.yaml}), which makes the dataset smaller to store and faster to download, and they load directly into a Polars or pandas table (\texttt{pl.read\_parquet}, \texttt{pd.read\_parquet}) with one column per EEG channel, without any EDF reader.
+
+\subsection{Target Users}
+% Guideline: user categories and what each one needs to do.
+\begin{itemize}
+    \item \textbf{Neurologists:} to review EEG recordings and identify seizure activity.
+    \item \textbf{Medical researchers:} to study epilepsy and analyze seizure patterns.
+    \item \textbf{Machine learning engineers:} to access structured datasets for training AI models.
+    \item \textbf{Hospitals and medical institutions:} to organize EEG recordings and support medical research.
+    \item \textbf{Data scientists:} to prepare, process, and evaluate medical datasets.
+\end{itemize}
+
+\noindent In the system, each person gets one of three roles, which decides what PostgreSQL lets them do (Section~\ref{sec:security}):
+\begin{itemize}
+    \item \texttt{admin} (a hospital's data manager): creates, moves and removes user accounts, and can do everything the other roles do.
+    \item \texttt{medical\_user} (neurologists, hospital staff): registers patients with their personal data, adds and removes EEG recordings and their seizure annotations.
+    \item \texttt{developer} (machine learning engineers, data scientists, researchers): reads the pseudonymous recordings and labels, downloads the signals, and uploads processed \texttt{.npy} files; never sees who a patient is.
+\end{itemize}
+
+\subsection{Problem Definition}
+% Guideline: the problem solved, why it matters, expected benefits.
+
+{\footnotesize
+\noindent\begin{tabular}{|>{\raggedright\arraybackslash}p{0.44\linewidth}|>{\raggedright\arraybackslash}p{0.44\linewidth}|}
+    \hline
+    \textbf{Problem} & \textbf{Solution} \\ \hline
+    EEG recordings are stored in different locations. & Centralized recording management. \\ \hline
+    Identifying seizures manually takes time. & Structured seizure annotations help prepare data for automated detection. \\ \hline
+    Medical data can contain sensitive patient information. & Encrypted patient identity information and pseudonymised research datasets. \\ \hline
+    Machine learning requires large amounts of labeled data. & Organized recordings with seizure start and end timestamps. \\ \hline
+    Researchers struggle to maintain consistent datasets. & Standardized metadata and validation rules. \\ \hline
+    Incorrect or incomplete annotations can affect ML accuracy. & Validation of seizure timestamps and recording information. \\ \hline
+\end{tabular}
+}
+
+\subsection{Core Features}
+% Guideline: key functionalities (initial scope).
+\begin{itemize}
+    \item Patient management
+    \item EEG recording management
+    \item Seizure annotation
+    \item Machine learning dataset preparation
+    \item Data security and privacy
+\end{itemize}
+
+\noindent How each feature is offered (\texttt{tdm} prompt / \texttt{tdm ui}):
+\begin{itemize}
+    \item \textbf{Login:} personal PostgreSQL account at start-up.
+    \item \textbf{Patients:} \texttt{addpatient} / \textbf{Add patient} form.
+    \item \textbf{Recordings and seizures:} \texttt{addrecording}, \texttt{removerecording} / \textbf{Add EDF}, \textbf{Remove EDF}.
+    \item \textbf{Training files:} \texttt{addnpy}, \texttt{removenpy}.
+    \item \textbf{Dataset export:} \texttt{download} / \textbf{Download dataset}.
+    \item \textbf{Search and reports:} any SQL, with transactions (\texttt{begin}, \texttt{commit}, \texttt{rollback}) and export to CSV or Parquet (\texttt{save} / \textbf{Export}).
+    \item \textbf{Users:} \texttt{adduser}, \texttt{setgroup}, \texttt{removeuser} / \textbf{Users} tab.
+\end{itemize}
+
+\subsection{Business Rules}\label{sec:rules}
+% Guideline: at least 3 rules in precise, testable language.
+\begin{itemize}
+    \item Every patient must have a unique patient\_id.
+    \item Each patient can have at most one Patient\_Identity record.
+    \item Every EEG recording must belong to an existing patient.
+    \item Every seizure annotation must reference an existing recording.
+    \item The seizure start time must be smaller than the seizure end time: $\text{start\_s} < \text{end\_s}$.
+    \item The seizure end time cannot exceed the recording duration: $\text{end\_s} \le \text{duration\_s}$.
+\end{itemize}
+
+\subsection{Assumptions and Out of Scope}
+\paragraph{Assumptions}
+\begin{itemize*}[label={}, itemjoin={, }]
+    \item Patient registration
+    \item Patient identity
+    \item EEG recordings
+    \item File format
+    \item Seizure annotations
+    \item Recording timestamps
+    \item Machine learning
+    \item Data access
+    \item Age calculation
+    \item Multiple recordings.
+\end{itemize*}
+
+\begin{itemize}
+    \item \textbf{Patient registration:} a patient is registered by a medical user or admin before their first recording is added.
+    \item \textbf{Patient identity:} at least the patient's name is known; address, birth date and hospital number are optional.
+    \item \textbf{EEG recordings:} one \texttt{.edf} file is one recording, and it is not changed after import (it is identified by its SHA-256).
+    \item \textbf{File format:} recordings are EDF files, with a CHB-MIT style summary file next to them giving the seizure times.
+    \item \textbf{Seizure annotations:} start and end times come from clinicians and are trusted as training labels.
+    \item \textbf{Recording timestamps:} times are in seconds from the start of the recording; the clock time of the recording is not stored.
+    \item \textbf{Machine learning:} models are trained outside the system, on downloaded data cut into 1\,s windows.
+    \item \textbf{Data access:} every user has their own PostgreSQL account, and the encryption key is shared privately between admins and medical users.
+    \item \textbf{Age calculation:} the patient's age at each recording is entered at import (0--120 years), so the birth date never has to be decrypted for training.
+    \item \textbf{Multiple recordings:} a patient may have many recordings, all with the same channels, stored together in one Parquet file per patient.
+\end{itemize}
+
+\paragraph{Out of scope}
+\begin{itemize}
+    \item No seizure detection or model training: the system prepares and shares the data only.
+    \item No signal viewer: recordings are read with existing EEG tools or in Python.
+    \item No electronic health record: only the personal data needed to identify a patient is kept.
+    \item No deletion of patients: recordings can be removed, patients stay (Section~\ref{sec:design}).
+    \item No web or public access: users work through the CLI or terminal interface, and the file repository stays private.
+    \item No key management: the encryption key is shared privately between authorised users, outside the system.
+    \item Seizure times are read only from CHB-MIT style summary files; other annotation formats are not imported (a recording without a summary file is added with no seizures).
+\end{itemize}
+
+%% =====================================================================
+%% STEP 2 -- DATABASE DESIGN (25 marks)
+%% =====================================================================
+\section{Database Design}\label{sec:design}
+
+\subsection{Conceptual Design}
+% Guideline: ERD; entities, attributes and relationships, each linked to the business rules.
+\subsubsection*{Entities}
+\begin{itemize}
+    \item \textbf{Patient} (patient\_id, sex, raw\_file\_path)
+    \item \textbf{Patient\_Identity} (patient\_id, name\_enc, address\_enc, birth\_date\_enc, hospital\_no\_enc)
+    \item \textbf{Recording} (recording\_id, patient\_id, source\_uri, sha256, duration\_s, sample\_rate\_hz, n\_channels, age\_years)
+    \item \textbf{Seizure\_Annotation} (seizure\_id, recording\_id, start\_s, end\_s)
+\end{itemize}
+
+\noindent\includegraphics[width=\linewidth]{erd.pdf}
+{\footnotesize\noindent ERD of \texttt{sql/01\_create.sql} in crow's foot notation: two bars = exactly one, circle and bar = zero or one, circle and crow's foot = zero or many. PK primary key, FK foreign key, UK unique (on \texttt{seizure\_annotation}, the pair \texttt{recording\_id}, \texttt{start\_s}).\par}
+
+\subsubsection*{Relationships}
+\begin{itemize}
+    \item \textbf{Patient -- Patient\_Identity:} one patient can have zero or one identity record.
+    \item \textbf{Patient -- Recording:} one patient can have multiple EEG recordings.
+    \item \textbf{Recording -- Seizure\_Annotation:} one recording can contain zero or multiple seizure annotations.
+\end{itemize}
+
+\subsubsection*{Business rules in the design}
+{\scriptsize
+\noindent\begin{tabular}{|>{\raggedright\arraybackslash}p{0.4\linewidth}|>{\raggedright\arraybackslash}p{0.42\linewidth}|}
+    \hline
+    \textbf{Business rule (Section~\ref{sec:rules})} & \textbf{Design element} \\ \hline
+    Every patient has a unique \texttt{patient\_id}. & PK of PATIENT, generated by the database. \\ \hline
+    A patient has at most one identity record. & PATIENT\_IDENTITY's PK is also its FK to PATIENT (1:0..1). \\ \hline
+    Every recording belongs to an existing patient. & \texttt{patient\_id} in RECORDING: NOT NULL FK (1:N). \\ \hline
+    Every seizure annotation references an existing recording. & \texttt{recording\_id} in SEIZURE\_\-ANNOTATION: NOT NULL FK (1:N). \\ \hline
+    \texttt{start\_s} $<$ \texttt{end\_s}. & CHECK on SEIZURE\_\-ANNOTATION. \\ \hline
+    \texttt{end\_s} $\leq$ \texttt{duration\_s}. & Trigger \texttt{seizure\_within\_recording}. \\ \hline
+    The same file can't be added twice. & UNIQUE \texttt{sha256} on RECORDING. \\ \hline
+    A patient with recordings can't be deleted. & FK ON DELETE RESTRICT. \\ \hline
+    Removing a recording removes its seizures. & FK ON DELETE CASCADE. \\ \hline
+\end{tabular}
+}
+
+\subsection{Logical Design}
+\subsubsection*{Relational schema}
+Primary keys are \underline{underlined}, foreign keys are marked with \#.
+
+\begin{itemize}
+    \item \textbf{PATIENT} (\underline{patient\_id}, sex, raw\_file\_path)
+    \item \textbf{PATIENT\_IDENTITY} (\underline{\#patient\_id}, name\_enc, address\_enc, birth\_date\_enc, hospital\_no\_enc)\\
+    \#patient\_id references PATIENT
+    \item \textbf{RECORDING} (\underline{recording\_id}, \#patient\_id, source\_uri, sha256, duration\_s, sample\_rate\_hz, n\_channels, age\_years)\\
+    \#patient\_id references PATIENT
+    \item \textbf{SEIZURE\_ANNOTATION} (\underline{seizure\_id}, \#recording\_id, start\_s, end\_s)\\
+    \#recording\_id references RECORDING
+\end{itemize}
+
+\noindent PATIENT\_IDENTITY shares its key with PATIENT, which makes the relationship one-to-one and keeps personal data in a separate table that can be protected on its own.
+All tables are in third normal form: every non-key attribute depends only on its table's key (for example, \texttt{age\_years} is stored per recording because a patient's age changes between recordings).
+
+\subsubsection*{Data dictionary}
+% Short reference; the full data dictionary is in Appendix B.
+{\scriptsize
+\noindent\begin{tabular}{|>{\raggedright\arraybackslash}p{0.3\linewidth}|>{\raggedright\arraybackslash}p{0.56\linewidth}|}
+    \hline
+    \textbf{Table} & \textbf{Holds} \\ \hline
+    \texttt{patient} & Pseudonymous ID, sex, path of the signal file. No personal data. \\ \hline
+    \texttt{patient\_identity} & Name, address, birth date, hospital number, all encrypted (\texttt{bytea}). 1:1 with \texttt{patient}. \\ \hline
+    \texttt{recording} & One \texttt{.edf} file: SHA-256, duration, sample rate, channels, age at recording. \\ \hline
+    \texttt{seizure\_annotation} & Start and end of one seizure in a recording, in seconds. \\ \hline
+    \texttt{window\_label} (view) & One row per 1\,s window of each recording, with its \texttt{is\_seizure} label. \\ \hline
+\end{tabular}
+}
+
+\subsection{Data Integrity}
+\subsubsection*{Constraints}
+{\scriptsize
+\noindent\begin{tabular}{|>{\raggedright\arraybackslash}p{0.19\linewidth}|>{\raggedright\arraybackslash}p{0.38\linewidth}|>{\raggedright\arraybackslash}p{0.25\linewidth}|}
+    \hline
+    \textbf{Type} & \textbf{Where} & \textbf{Why} \\ \hline
+    PRIMARY KEY & \texttt{patient\_id}, \texttt{recording\_id}, \texttt{seizure\_id} (\texttt{GENERATED ALWAYS AS IDENTITY}); \texttt{patient\_id} in \texttt{patient\_identity} & IDs are created by the database, never chosen by a user. \\ \hline
+    FOREIGN KEY & \texttt{patient\_identity} $\to$ \texttt{patient}: ON DELETE CASCADE, ON UPDATE CASCADE & Personal data never outlives its patient. \\ \hline
+    FOREIGN KEY & \texttt{recording} $\to$ \texttt{patient}: ON DELETE RESTRICT, ON UPDATE CASCADE & A patient with recordings can't be deleted: their signal file must be removed first. \\ \hline
+    FOREIGN KEY & \texttt{seizure\_annotation} $\to$ \texttt{recording}: ON DELETE CASCADE, ON UPDATE CASCADE & Removing a recording removes its labels. \\ \hline
+    NOT NULL & \texttt{sex}, \texttt{name\_enc}, all \texttt{recording} columns except \texttt{age\_years}, all \texttt{seizure\_annotation} columns & Data needed for training or identification is always present. \\ \hline
+    UNIQUE & \texttt{recording.sha256}; \texttt{patient.raw\_file\_path}; (\texttt{recording\_id}, \texttt{start\_s}) & The same file, signal file or seizure can't be stored twice. \\ \hline
+    CHECK & \texttt{sex IN ('F','M','U')}; \texttt{sha256} is 64 hex characters; \texttt{duration\_s}, \texttt{sample\_rate\_hz}, \texttt{n\_channels} $> 0$; \texttt{age\_years} 0--120; \texttt{start\_s} $\geq 0$; \texttt{start\_s < end\_s} & Rejects impossible values. \\ \hline
+    DEFAULT & \texttt{sex} = \texttt{'U'} (unknown) & A patient can be registered before their sex is known. \\ \hline
+    TRIGGER & \texttt{end\_s} $\leq$ \texttt{recording.duration\_s} & A CHECK can't read another table. \\ \hline
+\end{tabular}
+}
+
+\subsubsection*{Validation rules}
+{\scriptsize
+\noindent\begin{tabular}{|>{\raggedright\arraybackslash}p{0.29\linewidth}|>{\raggedright\arraybackslash}p{0.24\linewidth}|>{\raggedright\arraybackslash}p{0.29\linewidth}|}
+    \hline
+    \textbf{Validation rule} & \textbf{Where enforced} & \textbf{Reason} \\ \hline
+    Patient ID must be unique. & Database -- PRIMARY KEY & Prevents duplicate patient identifiers. \\ \hline
+    Sex must contain an accepted value. & Database -- CHECK & Prevents invalid demographic values. \\ \hline
+    Patient names must be provided when creating an identity record. & Database -- NOT NULL & Ensures essential identity information exists. \\ \hline
+    Every recording must reference an existing patient. & Database -- FOREIGN KEY & Maintains referential integrity. \\ \hline
+    Recording duration must be greater than zero. & Database -- CHECK & Prevents invalid recording durations. \\ \hline
+    Sampling frequency must be positive. & Database -- CHECK & Ensures technically valid EEG metadata. \\ \hline
+    The number of channels must be positive. & Database -- CHECK & Prevents invalid recording configurations. \\ \hline
+    SHA-256 must contain exactly 64 hexadecimal characters. & Database -- CHECK and application & Checks checksum format and file integrity. \\ \hline
+    The recording file must exist and be readable. & Application -- Python & Requires checking the actual file system or storage service. \\ \hline
+    Seizure start must be smaller than seizure end. & Database -- CHECK & Prevents invalid seizure intervals. \\ \hline
+    Seizure end cannot exceed recording duration. & Database -- TRIGGER & Compares information stored in two different tables. \\ \hline
+    Patient age must be between 0 and 120 years. & Database -- CHECK & Prevents unrealistic age values. \\ \hline
+    The date of birth must be a valid date, not in the future. & Application -- Python & Checked before encryption, when the value is still readable. \\ \hline
+    Patient identity information must be encrypted before storage. & Database -- \texttt{pgcrypto}, key sent by the application & Protects sensitive patient information; the key is never stored in the database. \\ \hline
+    Users must have permission to modify records. & Application and database permissions & Prevents unauthorized access or modification. \\ \hline
+\end{tabular}
+}
+
+%% =====================================================================
+%% STEP 3 -- IMPLEMENTATION: DATABASE AND SQL (25 marks)
+%% =====================================================================
+\section{Implementation: Database and SQL}\label{sec:sql}
+\subsection{Database Implementation}\label{sec:impl}
+% Guideline (3.1): SQL scripts for CREATE, INSERT, UPDATE and DELETE.
+The database runs on PostgreSQL 18, hosted by Neon.
+It holds metadata only: the signal values live in parquet files on Hugging Face, and \texttt{patient.raw\_file\_path} points to them.
+The SQL is kept in the repository as numbered scripts, run in order by the database owner:
+
+\begin{enumerate}
+    \item \texttt{01\_create.sql}: tables, constraints, trigger and labelling view.
+    \item \texttt{02\_roles.sql}: the three groups and their privileges (Section~\ref{sec:security}).
+    \item \texttt{03\_user\_management.sql}: functions that create, move and drop users.
+    \item \texttt{04\_sample\_data.sql}: sample data (INSERT).
+    \item \texttt{05\_update.sql}, \texttt{06\_delete.sql}: UPDATE and DELETE examples.
+\end{enumerate}
+
+\noindent The automated tests build a throwaway database from the same scripts on every push, so the scripts in the report are the ones that run.
+The complete scripts are in Appendix~A.
+
+\subsubsection*{CREATE}
+Identifiers are generated by the database (\texttt{GENERATED ALWAYS AS IDENTITY}), so the application can never pick or reuse one.
+Personal data is split off into \texttt{patient\_identity}, whose columns are \texttt{bytea} encrypted with \texttt{pgcrypto}:
+\begin{minted}{postgresql}
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+CREATE TABLE public.patient (
+  patient_id int GENERATED ALWAYS
+             AS IDENTITY PRIMARY KEY,
+  sex char(1) NOT NULL DEFAULT 'U'
+      CHECK (sex IN ('F', 'M', 'U')),
+  raw_file_path text UNIQUE
+);
+
+CREATE TABLE public.patient_identity (
+  patient_id int PRIMARY KEY
+    REFERENCES public.patient
+    ON DELETE CASCADE ON UPDATE CASCADE,
+  name_enc        bytea NOT NULL,
+  address_enc     bytea,
+  birth_date_enc  bytea,
+  hospital_no_enc bytea
+);
+\end{minted}
+
+\noindent Each recording stores the SHA-256 of its \texttt{.edf} file.
+The \texttt{UNIQUE} constraint stops the same file from being added twice, and \texttt{ON DELETE RESTRICT} stops a patient with recordings from being deleted:
+\begin{minted}{postgresql}
+CREATE TABLE public.recording (
+  recording_id int GENERATED ALWAYS
+               AS IDENTITY PRIMARY KEY,
+  patient_id int NOT NULL
+    REFERENCES public.patient
+    ON DELETE RESTRICT ON UPDATE CASCADE,
+  source_uri text NOT NULL,
+  sha256 char(64) NOT NULL UNIQUE
+    CHECK (sha256 ~ '^[0-9a-f]{64}$'),
+  duration_s numeric(10, 3) NOT NULL
+    CHECK (duration_s > 0),
+  sample_rate_hz int NOT NULL
+    CHECK (sample_rate_hz > 0),
+  n_channels int NOT NULL
+    CHECK (n_channels > 0),
+  age_years int
+    CHECK (age_years BETWEEN 0 AND 120)
+);
+CREATE INDEX ON public.recording (patient_id);
+
+CREATE TABLE public.seizure_annotation (
+  seizure_id int GENERATED ALWAYS
+             AS IDENTITY PRIMARY KEY,
+  recording_id int NOT NULL
+    REFERENCES public.recording
+    ON DELETE CASCADE ON UPDATE CASCADE,
+  start_s numeric(10, 3) NOT NULL
+    CHECK (start_s >= 0),
+  end_s numeric(10, 3) NOT NULL,
+  CHECK (start_s < end_s),
+  UNIQUE (recording_id, start_s)
+);
+\end{minted}
+
+\noindent A \texttt{CHECK} cannot read another table, so a trigger enforces that a seizure ends before its recording does:
+\begin{minted}{postgresql}
+CREATE FUNCTION public.seizure_within_recording()
+RETURNS trigger LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE duration numeric;
+BEGIN
+  SELECT duration_s INTO duration
+  FROM public.recording
+  WHERE recording_id = NEW.recording_id;
+  IF NEW.end_s > duration THEN
+    RAISE EXCEPTION
+      'seizure ends at % s, after the end of
+       recording % (% s)',
+      NEW.end_s, NEW.recording_id, duration
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END; $$;
+
+CREATE TRIGGER seizure_within_recording
+BEFORE INSERT OR UPDATE OF recording_id, end_s
+ON public.seizure_annotation
+FOR EACH ROW EXECUTE FUNCTION
+  public.seizure_within_recording();
+\end{minted}
+
+\noindent Finally, the view \texttt{window\_label} gives the training labels: every recording cut into 1\,s windows, each flagged \texttt{is\_seizure} if it overlaps a seizure.
+These are the same windows as the \texttt{.npy} files, so a developer can join labels to signals by \texttt{recording\_id} and \texttt{window\_index}:
+\begin{minted}{postgresql}
+CREATE VIEW public.window_label AS
+SELECT r.recording_id, r.patient_id,
+       w.window_index,
+       w.window_index     AS start_s,
+       w.window_index + 1 AS end_s,
+       EXISTS (
+         SELECT 1
+         FROM public.seizure_annotation s
+         WHERE s.recording_id = r.recording_id
+           AND s.start_s < w.window_index + 1
+           AND s.end_s   > w.window_index
+       ) AS is_seizure
+FROM public.recording r
+CROSS JOIN LATERAL generate_series(
+  0, floor(r.duration_s)::int - 1
+) AS w(window_index);
+\end{minted}
+
+\subsubsection*{INSERT}
+The sample data comes from the CHB-MIT dataset~\cite{chbmit}, published on PhysioNet: 3 patients, 7 recordings and 5 seizures.
+The clinical values are real; the personal data and hashes are made up.
+The encryption key is never written in a file: it is set for the session (\texttt{SET tdm.data\_key = '...'}) and read with \texttt{current\_setting}:
+\begin{minted}{postgresql}
+INSERT INTO public.patient (patient_id, sex)
+OVERRIDING SYSTEM VALUE VALUES
+  (1, 'F'), (2, 'M'), (3, 'F');
+
+INSERT INTO public.patient_identity
+  (patient_id, name_enc, address_enc,
+   birth_date_enc, hospital_no_enc)
+SELECT id,
+  public.pgp_sym_encrypt(name,
+    current_setting('tdm.data_key')),
+  public.pgp_sym_encrypt(address,
+    current_setting('tdm.data_key')),
+  public.pgp_sym_encrypt(birth_date,
+    current_setting('tdm.data_key')),
+  public.pgp_sym_encrypt(hospital_no,
+    current_setting('tdm.data_key'))
+FROM (VALUES
+  (1, 'Alice Martin', '12 Rue des Lilas, Lyon',
+      '1990-03-14', 'H-0001'),
+  ...
+) AS sample(id, name, address,
+            birth_date, hospital_no);
+
+INSERT INTO public.seizure_annotation
+  (recording_id, start_s, end_s) VALUES
+  (2, 2996, 3036), (3, 1467, 1494),
+  (5, 2972, 3053), (6, 362, 414),
+  (7, 731, 796);
+\end{minted}
+
+\noindent In normal use, rows are inserted by the CLI (Section~\ref{sec:app}): \texttt{addpatient} writes \texttt{patient} and \texttt{patient\_identity} in one statement, and \texttt{addrecording} writes a recording and its seizures in one transaction.
+
+\subsubsection*{UPDATE}
+The UPDATE and DELETE scripts end with \texttt{ROLLBACK}, so the sample data stays the same.
+A refused statement runs inside a \texttt{DO} block that catches the error, which shows the constraint at work:
+\begin{minted}{postgresql}
+BEGIN;
+-- Correct a seizure annotation
+UPDATE public.seizure_annotation SET end_s = 3040
+WHERE recording_id = 2 AND start_s = 2996;
+
+-- Refused: the recording lasts 3600 s
+DO $$ BEGIN
+  UPDATE public.seizure_annotation
+  SET end_s = 3700
+  WHERE recording_id = 2 AND start_s = 2996;
+  RAISE EXCEPTION 'the update was not refused';
+EXCEPTION WHEN check_violation THEN
+  RAISE NOTICE 'Refused as expected: %', SQLERRM;
+END $$;
+
+-- Record where the signal file is
+UPDATE public.patient
+SET raw_file_path = 'raw_signals/patient_1.parquet'
+WHERE patient_id = 1;
+ROLLBACK;
+\end{minted}
+
+\subsubsection*{DELETE}
+Deleting a recording removes its seizures (\texttt{ON DELETE CASCADE}).
+Deleting a patient who still has recordings is refused (\texttt{ON DELETE RESTRICT}), because their signal file on Hugging Face must be removed first:
+\begin{minted}{postgresql}
+BEGIN;
+DELETE FROM public.recording
+WHERE recording_id = 7;   -- its seizure goes too
+
+DO $$ BEGIN
+  DELETE FROM public.patient WHERE patient_id = 3;
+  RAISE EXCEPTION 'the delete was not refused';
+EXCEPTION WHEN restrict_violation THEN
+  RAISE NOTICE 'Refused as expected: %', SQLERRM;
+END $$;
+ROLLBACK;
+\end{minted}
+
+
+\subsection{Advanced SQL}\label{sec:advsql}
+% TODO (3.2): a selection of key queries. For each: business question, SQL,
+The queries below answer the questions that matter most when the data is prepared for training.
+They use joins, grouping, a common table expression (CTE) and a window function.
+All of them read only \texttt{recording} and \texttt{seizure\_annotation}, so the \texttt{developer} role can run them without ever reaching personal data (Section~\ref{sec:security}).
+Every query, with its output, is in Appendix~C.
+
+\paragraph{Q1. How often do seizures occur per hour of recording?}
+\begin{minted}{postgresql}
+SELECT r.recording_id,
+       COUNT(s.seizure_id) AS seizure_count,
+       ROUND(COUNT(s.seizure_id) * 3600.0
+             / r.duration_s, 2) AS seizures_per_hour
+FROM recording r
+LEFT JOIN seizure_annotation s
+       ON r.recording_id = s.recording_id
+WHERE r.duration_s > 0
+GROUP BY r.recording_id
+ORDER BY seizures_per_hour DESC;
+\end{minted}
+\noindent\textit{Result.} Recordings 2, 3, 5, 6 and 7 each contain one seizure in their hour (1.00 per hour); recordings 1 and 4 contain none. On the full dataset, the recordings with the highest rate are the richest sources of positive examples.
+
+\paragraph{Q2. Which recordings contain no seizure (negative examples for training)?}
+\begin{minted}{postgresql}
+SELECT r.recording_id, r.patient_id,
+       r.duration_s, r.sample_rate_hz
+FROM recording r
+LEFT JOIN seizure_annotation s
+       ON r.recording_id = s.recording_id
+WHERE s.seizure_id IS NULL;
+\end{minted}
+\noindent\textit{Result.} Recordings 1 (patient 1) and 4 (patient 2), one hour each at 256\,Hz. Both patients also have recordings with seizures, so a model can be tested on seizure and non-seizure data from the same person.
+
+\paragraph{Q3. What share of each patient's recorded time is seizure activity?}
+\begin{minted}{postgresql}
+WITH seizure_per_recording AS (
+    SELECT recording_id,
+           SUM(end_s - start_s) AS seizure_s
+    FROM seizure_annotation
+    GROUP BY recording_id
+),
+per_patient AS (
+    SELECT r.patient_id,
+           SUM(r.duration_s) AS recorded_s,
+           COALESCE(SUM(s.seizure_s), 0) AS seizure_s
+    FROM recording r
+    LEFT JOIN seizure_per_recording s
+           ON s.recording_id = r.recording_id
+    GROUP BY r.patient_id
+)
+SELECT patient_id,
+       ROUND(recorded_s / 3600.0, 1) AS recorded_h,
+       seizure_s,
+       ROUND(100.0 * seizure_s / recorded_s, 3)
+           AS seizure_pct
+FROM per_patient
+ORDER BY seizure_pct DESC;
+\end{minted}
+\noindent\textit{Result.} Seizures make up 1.625\,\% of patient 3's recorded time, 1.125\,\% of patient 2's and 0.620\,\% of patient 1's: 265 of 25,200 seconds overall (1.05\,\%). The classes are strongly imbalanced, so training must weight or oversample the seizure windows.
+
+\paragraph{Q4. How much time separates consecutive seizures in the same recording?}
+\begin{minted}{postgresql}
+SELECT recording_id, seizure_id, start_s, end_s,
+       start_s - LAG(end_s) OVER (
+           PARTITION BY recording_id
+           ORDER BY start_s
+       ) AS gap_since_previous_s
+FROM seizure_annotation
+ORDER BY recording_id, start_s;
+\end{minted}
+\noindent\textit{Result.} In the sample data every recording has at most one seizure, so every gap is NULL (\texttt{LAG} has no previous row). On recordings with several seizures, short gaps show events that should be kept together when the data is split into training and test sets.
+
+\paragraph{Q5. Are any seizure annotations invalid?}
+\begin{minted}{postgresql}
+SELECT s.seizure_id, s.recording_id,
+       s.start_s, s.end_s, r.duration_s
+FROM seizure_annotation s
+JOIN recording r
+  ON s.recording_id = r.recording_id
+WHERE s.start_s < 0
+   OR s.end_s <= s.start_s
+   OR s.end_s > r.duration_s;
+\end{minted}
+\noindent\textit{Result.} No rows: the CHECK constraints and the trigger refuse invalid annotations when they are written (Section~\ref{sec:impl}), so this query serves as an audit after bulk imports.
+
+\subsection{Security}\label{sec:security}
+% Guideline (3.3): privileges with GRANT/REVOKE, matched to the user categories
+Medical data must be protected (see the Introduction), so security rests on three measures: every user logs in with a personal account, each account belongs to a role that gets only the privileges its work needs (least privilege), and personal data is stored encrypted.
+
+There are 3 different user roles \texttt{admin}, \texttt{medical\_user} and \texttt{developer}.\\
+{\scriptsize
+\setlength{\tabcolsep}{3pt}
+\renewcommand{\arraystretch}{1.2}
+\noindent\begin{tabularx}{\linewidth}{|>{\raggedright\arraybackslash}X|c|c|c|}
+    \hline
+    \textbf{Action} & \texttt{admin} & \texttt{\begin{tabular}{@{}c@{}}medical\_\\user\end{tabular}} & \texttt{developer} \\ \hline
+    Manage users (create, remove, change role) & $\checkmark$ & & \\ \hline
+    Create / edit patient metadata & $\checkmark$ & $\checkmark$ & \\ \hline
+    Read personal metadata & $\checkmark$ & $\checkmark$ & \\ \hline
+    Read clinical metadata & $\checkmark$ & $\checkmark$ & $\checkmark$ \\ \hline
+    Add / remove raw data & $\checkmark$ & $\checkmark$ & \\ \hline
+    Add / remove processed data (\texttt{.npy}, on Hugging Face) & $\checkmark$ & & $\checkmark$ \\ \hline
+    Download raw + processed signals & $\checkmark$ & $\checkmark$ & $\checkmark$ \\ \hline
+    Read seizure labels & $\checkmark$ & $\checkmark$ & $\checkmark$ \\ \hline
+    Run queries / transactions & $\checkmark$ & $\checkmark$ & $\checkmark$ \\ \hline
+\end{tabularx}}
+
+\medskip
+\noindent The three groups are roles that can't log in; each person gets their own login role inside exactly one group.
+\texttt{sql/02\_roles.sql} grants each group only what the matrix allows (least privilege) with \texttt{GRANT}:
+\begin{minted}{postgresql}
+CREATE ROLE admin NOLOGIN;
+CREATE ROLE medical_user NOLOGIN;
+CREATE ROLE developer NOLOGIN;
+
+-- No DELETE on patients: only recordings go
+GRANT SELECT, INSERT, UPDATE
+  ON public.patient, public.patient_identity
+  TO admin, medical_user;
+GRANT SELECT, INSERT, DELETE
+  ON public.recording, public.seizure_annotation
+  TO admin, medical_user;
+
+-- Nothing at all on patient_identity
+GRANT SELECT ON public.patient,
+  public.seizure_annotation TO developer;
+-- Column privilege: not source_uri, the
+-- original file name could contain a name
+GRANT SELECT (recording_id, patient_id, sha256,
+  duration_s, sample_rate_hz, n_channels,
+  age_years) ON public.recording TO developer;
+
+GRANT SELECT ON public.window_label
+  TO admin, medical_user, developer;
+\end{minted}
+
+\noindent Since PostgreSQL~16, being in \texttt{admin} is not enough to create users.
+\texttt{sql/03\_user\_management.sql} adds three \texttt{SECURITY DEFINER} functions that run with the owner's rights, only accept the three groups and refuse to touch the owner or the caller.
+A new function can be called by everyone, so this right is revoked and given back to \texttt{admin} only:
+\begin{minted}{postgresql}
+REVOKE ALL ON FUNCTION
+  public.create_user(text, text, text),
+  public.drop_user(text),
+  public.change_group(text, text)
+  FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION
+  public.create_user(text, text, text),
+  public.drop_user(text),
+  public.change_group(text, text)
+  TO admin;
+\end{minted}
+\noindent \texttt{change\_group} moves a user with \texttt{REVOKE <old group> FROM <user>} then \texttt{GRANT <new group> TO <user>}.
+
+\paragraph{Tested.}
+Logged in as a \texttt{developer} on the sample database, PostgreSQL refuses each of these:
+\begin{minted}{postgresql}
+SELECT * FROM patient_identity;
+-- ERROR: permission denied for table patient_identity
+SELECT source_uri FROM recording;
+-- ERROR: permission denied for table recording
+DELETE FROM recording;
+-- ERROR: permission denied for table recording
+SELECT public.create_user('x', 'y', 'admin');
+-- ERROR: permission denied for function create_user
+\end{minted}
+\noindent while \texttt{SELECT count(*) FROM window\_label} returns 25,200 rows.
+A \texttt{medical\_user} gets \texttt{permission denied for table patient} on \texttt{DELETE FROM patient}.
+
+\paragraph{Encryption.}
+Personal columns are encrypted with \texttt{pgp\_sym\_encrypt} from \texttt{pgcrypto}.
+The key (\texttt{TDM\_DATA\_KEY}) is kept by authorised users in their \texttt{.env} file and sent with each query; it is never stored in the database or the repository, so a copy of the database alone reveals no names.
+Users are created with SQL, not in the Neon console, because console users join \texttt{neon\_superuser} and would bypass these restrictions.
+
+
+%% =====================================================================
+%% STEP 4 -- APPLICATION LAYER / INTERFACE (15 marks)
+%% =====================================================================
+\section{Application Layer / Interface}\label{sec:app}
+
+\subsection{Interface Description}
+% Guideline: type of interface, technologies used and why.
+A medical user can review EEG recordings by selecting a patient from a table.
+A developer can use SQL to compare recordings across patients.
+We built two ways to work with the database in Python.
+The command \texttt{tdm} opens the original command prompt, while \texttt{tdm ui} opens a full-screen terminal interface with clickable buttons, forms and keyboard shortcuts.
+We chose Textual so that both interfaces could share the same Python code for input validation, file imports and database transactions.
+
+\subsection{User Interaction Flow}
+% Guideline: how a user enters data, retrieves information and navigates.
+\begin{center}
+\fbox{Sign in} $\rightarrow$ \fbox{Dashboard} $\rightarrow$ \fbox{Patients} $\rightarrow$\\[2pt]
+\fbox{Patient 001} $\rightarrow$ \fbox{SQL Console}
+\end{center}
+
+After signing in, the user sees the number of patients, recordings and seizures on the dashboard.
+The user can open a patient from the recent recordings table or search by ID in \textbf{Patients}.
+Selecting patient 001 shows three recordings and their seizure annotations.
+For recording 002, the interval starts at 2,996 seconds and ends at 3,036 seconds.
+The user can check the displayed duration of 40 seconds in the \textbf{SQL Console}.
+
+To add a recording, a medical user or administrator selects \textbf{Add EDF}, enters the file path and the patient's age at the time of recording, and submits the form.
+Python reads the signal metadata from the EDF file and imports seizure intervals from the accompanying summary when available.
+PostgreSQL stores the metadata and intervals.
+The application adds the signal samples to the patient's Parquet file on Hugging Face.
+
+The same work in the \texttt{tdm} prompt:
+\begin{minted}{text}
+tdm> addpatient
+tdm> addrecording 1 chb01_03.edf
+tdm> SELECT * FROM seizure_annotation
+...> WHERE recording_id = 2;
+tdm> download
+\end{minted}
+\noindent The prompt shows \texttt{tdm*>} while a transaction is open and \texttt{tdm!>} after a failed statement, until the user types \texttt{rollback}.
+
+\subsection{Database Connectivity and Functional Demonstration}
+% Guideline: driver / connector / API / framework; forms (input), data display,
+\paragraph{Login and permissions.}
+We used Psycopg, a Python driver for PostgreSQL, to open a connection under each user's own account.
+The driver receives the server address from \texttt{DATABASE\_URL} and the credentials entered at login.
+PostgreSQL checks permissions even when the user types SQL directly.
+For example, a \texttt{developer} can read seizure intervals but cannot read the identity table or original recording filenames.
+Only an \texttt{admin} can manage accounts in the \textbf{Users} tab.
+
+\paragraph{Form validation.}
+We entered 30 February 2011 in \textbf{Add patient}.
+Python rejected the date and kept the form open for correction.
+For valid input, Psycopg passes the values as query parameters.
+A single SQL statement inserts the patient and the corresponding identity record together.
+PostgreSQL's \texttt{pgcrypto} functions encrypt the personal fields during insertion.
+
+\paragraph{Query execution.}
+We asked how many seizures were annotated in each recording for patient 001 and how long those annotations lasted.
+We ran the query with \texttt{Ctrl+R}.
+A \texttt{LEFT JOIN} keeps recordings with no matching annotations, and \texttt{COALESCE} displays zero for a missing sum.
+An inner join would have hidden the first recording.
+
+\begin{center}
+\small
+\begin{tabular}{lrr}
+    \hline
+    \textbf{Recording} & \textbf{Seizures} & \textbf{Annotated time (s)} \\ \hline
+    001 & 0 & 0 \\
+    002 & 1 & 40 \\
+    003 & 1 & 27 \\ \hline
+\end{tabular}
+\end{center}
+
+\paragraph{Transaction controls.}
+A successful statement normally commits automatically.
+To check an edit before saving it, the user can select \textbf{Begin}, run the change and inspect the result with a query.
+The interface requires the user to choose \textbf{Commit} or \textbf{Rollback} before switching tabs.
+This keeps a patient form from accidentally becoming part of an unfinished transaction.
+
+\subsection{Screens / Visual Representation}
+% Guideline (4.4): screenshots of the working application.
+These screens show a medical user working with the project's sample data on a local PostgreSQL 18 database.
+The registration example uses a fictional patient.
+
+\medskip
+\noindent\includegraphics[width=\linewidth]{screens/signin.png}\\
+\textbf{A. Sign in.} Each user signs in with their own PostgreSQL account. The password field masks the characters entered.
+
+\medskip
+\noindent\includegraphics[width=\linewidth]{screens/dashboard.png}\\
+\textbf{B. Dashboard.} Five seizures span 265 of the 25,200 one-second windows (1.05\%) across seven hours of EEG data.
+
+\medskip
+\noindent\includegraphics[width=\linewidth]{screens/addpatient.png}\\
+\textbf{C. Add patient.} The invalid birth date triggers an error. The other fields retain their values and no record is saved.
+
+\medskip
+\noindent\includegraphics[width=\linewidth]{screens/patient001.png}\\
+\textbf{D. Patient 001.} The upper table lists all three recordings. The lower table gives the start and end of each annotated interval.
+
+\medskip
+\noindent\includegraphics[width=\linewidth]{screens/sqlconsole.png}\\
+\textbf{E. SQL Console.} The result includes recording 001 with zero seizures. The other two rows match the 40-second and 27-second intervals in the patient view. Together, they account for 67 seconds of annotated activity.
+\textbf{Export} saves the full result table as a CSV or Parquet file.
+
+\columnbreak
+\begin{thebibliography}{99}
+\small
+\bibitem{gdpr} Regulation (EU) 2016/679 of the European Parliament and of the Council (General Data Protection Regulation), Art.~9, \emph{Official Journal of the European Union}, L~119, 4~May 2016.
+\bibitem{chbmit} CHB-MIT Scalp EEG Database, version 1.0.0, PhysioNet. \url{https://physionet.org/content/chbmit/1.0.0/}
+\end{thebibliography}
+
+\end{multicols}
+
+
+%% =====================================================================
+%% MANDATORY APPENDICES A--F (Step 5)
+%% =====================================================================
+\begin{appendices}
+
+%% ---------------------------------------------------------------------
+\section{Complete SQL Script}
+All scripts are in the \texttt{sql/} folder of the repository and are run in this order by the database owner (\texttt{neondb\_owner} on Neon).
+The automated tests build their database from the same files.
+
+\setminted{fontsize=\scriptsize}
+\subsection*{01\_create.sql: tables, constraints, trigger and view}
+\inputminted{postgresql}{../sql/01_create.sql}
+\subsection*{02\_roles.sql: groups and privileges}
+\inputminted{postgresql}{../sql/02_roles.sql}
+\subsection*{03\_user\_management.sql: user management functions}
+\inputminted{postgresql}{../sql/03_user_management.sql}
+\subsection*{04\_sample\_data.sql: INSERT}
+\inputminted{postgresql}{../sql/04_sample_data.sql}
+\subsection*{05\_update.sql: UPDATE}
+\inputminted{postgresql}{../sql/05_update.sql}
+\subsection*{06\_delete.sql: DELETE}
+\inputminted{postgresql}{../sql/06_delete.sql}
+\setminted{fontsize=\footnotesize}
+
+%% ---------------------------------------------------------------------
+\section{Data Dictionary}
+All tables are in the \texttt{public} schema (\texttt{sql/01\_create.sql}). \texttt{window\_label} is a view: it stores nothing and is computed from \texttt{recording} and \texttt{seizure\_annotation}. Sizes are PostgreSQL storage sizes; \texttt{numeric(10, 3)} holds up to 10 digits, 3 after the decimal point.
+
+{\small
+\begin{longtable}{|>{\raggedright\arraybackslash}p{2.5cm}|>{\raggedright\arraybackslash}p{1.3cm}|>{\raggedright\arraybackslash}p{1.2cm}|>{\raggedright\arraybackslash}p{4.0cm}|>{\raggedright\arraybackslash}p{4.8cm}|}
+    \hline
+    \textbf{Attribute} & \textbf{Type} & \textbf{Size} & \textbf{Constraints} & \textbf{Description} \\ \hline
+    \endhead
+    \multicolumn{5}{|l|}{\textbf{\texttt{patient}}} \\ \hline
+    \texttt{patient\_id} & integer & 4 bytes & PK; \texttt{GENERATED ALWAYS AS IDENTITY} & Pseudonymous patient ID, created by the database. The only link to the person is \texttt{patient\_identity}. \\ \hline
+    \texttt{sex} & char & 1 & NOT NULL; DEFAULT \texttt{'U'}; CHECK in (\texttt{F}, \texttt{M}, \texttt{U}) & Sex, kept unencrypted for machine learning. \texttt{U} = unknown. \\ \hline
+    \texttt{raw\_file\_path} & text & variable & UNIQUE; NULL allowed & Path of the patient's parquet file on Hugging Face, e.g. \texttt{raw\_signals/patient\_1.parquet}. NULL until the first recording is added. \\ \hline
+    \multicolumn{5}{|l|}{\textbf{\texttt{patient\_identity}}} \\ \hline
+    \texttt{patient\_id} & integer & 4 bytes & PK; FK to \texttt{patient} ON DELETE CASCADE ON UPDATE CASCADE & The patient these personal details belong to (1:1). \\ \hline
+    \texttt{name\_enc} & bytea & variable & NOT NULL & Full name, encrypted with \texttt{pgp\_sym\_encrypt}. \\ \hline
+    \texttt{address\_enc} & bytea & variable & NULL allowed & Postal address, encrypted. \\ \hline
+    \texttt{birth\_date\_enc} & bytea & variable & NULL allowed & Date of birth as \texttt{YYYY-MM-DD} text, encrypted. \\ \hline
+    \texttt{hospital\_no\_enc} & bytea & variable & NULL allowed & Hospital record number, encrypted. \\ \hline
+    \multicolumn{5}{|l|}{\textbf{\texttt{recording}}} \\ \hline
+    \texttt{recording\_id} & integer & 4 bytes & PK; \texttt{GENERATED ALWAYS AS IDENTITY} & ID of one EEG recording (one \texttt{.edf} file). Also the \texttt{record\_id} in the parquet file. \\ \hline
+    \texttt{patient\_id} & integer & 4 bytes & NOT NULL; FK to \texttt{patient} ON DELETE RESTRICT ON UPDATE CASCADE; indexed & The recorded patient. A patient with recordings can't be deleted. \\ \hline
+    \texttt{source\_uri} & text & variable & NOT NULL & Where the \texttt{.edf} file came from. Hidden from \texttt{developer}: it could contain a name. \\ \hline
+    \texttt{sha256} & char & 64 & NOT NULL; UNIQUE; CHECK \texttt{\textasciitilde{} '\textasciicircum[0-9a-f]\{64\}\$'} & SHA-256 of the \texttt{.edf} file in lowercase hex. Stops the same file from being added twice. \\ \hline
+    \texttt{duration\_s} & numeric & (10, 3) & NOT NULL; CHECK $> 0$ & Length of the recording in seconds, to the millisecond. \\ \hline
+    \texttt{sample\_rate\_hz} & integer & 4 bytes & NOT NULL; CHECK $> 0$ & Samples per second per channel (256 for CHB-MIT). \\ \hline
+    \texttt{n\_channels} & integer & 4 bytes & NOT NULL; CHECK $> 0$ & Number of EEG channels. \\ \hline
+    \texttt{age\_years} & integer & 4 bytes & CHECK between 0 and 120; NULL allowed & Patient's age at this recording. NULL if unknown. \\ \hline
+    \multicolumn{5}{|l|}{\textbf{\texttt{seizure\_annotation}}} \\ \hline
+    \texttt{seizure\_id} & integer & 4 bytes & PK; \texttt{GENERATED ALWAYS AS IDENTITY} & ID of one seizure. \\ \hline
+    \texttt{recording\_id} & integer & 4 bytes & NOT NULL; FK to \texttt{recording} ON DELETE CASCADE ON UPDATE CASCADE & The recording the seizure is in. Removed with its recording. \\ \hline
+    \texttt{start\_s} & numeric & (10, 3) & NOT NULL; CHECK $\geq 0$; UNIQUE with \texttt{recording\_id} & Seizure start, in seconds from the start of the recording. \\ \hline
+    \texttt{end\_s} & numeric & (10, 3) & NOT NULL; CHECK \texttt{start\_s < end\_s}; trigger: $\leq$ \texttt{recording.duration\_s} & Seizure end, in seconds from the start of the recording. \\ \hline
+    \multicolumn{5}{|l|}{\textbf{\texttt{window\_label} (view)}} \\ \hline
+    \texttt{recording\_id} & integer & 4 bytes & from \texttt{recording} & The recording the window belongs to. \\ \hline
+    \texttt{patient\_id} & integer & 4 bytes & from \texttt{recording} & The recorded patient. \\ \hline
+    \texttt{window\_index} & integer & 4 bytes & 0 to $\lfloor$\texttt{duration\_s}$\rfloor - 1$ & Position of the 1\,s window; same order as the windows in the \texttt{.npy} file. \\ \hline
+    \texttt{start\_s} & integer & 4 bytes & = \texttt{window\_index} & Window start, in seconds. \\ \hline
+    \texttt{end\_s} & integer & 4 bytes & = \texttt{window\_index} + 1 & Window end, in seconds. \\ \hline
+    \texttt{is\_seizure} & boolean & 1 byte & computed & True if the window overlaps any seizure of the recording: the training label. \\ \hline
+\end{longtable}
+}
+
+%% ---------------------------------------------------------------------
+\section{Query Catalogue}
+% Guideline (App. C): business question -> SQL -> output screenshot,
+% for each query in 3.2.
+Each business question from the project draft and the SQL that answers it. All queries were run on PostgreSQL~18 against the schema in \texttt{sql/01\_create.sql} and the roles in \texttt{sql/02\_roles.sql}, with the sample data from \texttt{sql/04\_sample\_data.sql}. The output under each query is copied from \texttt{psql}. The screenshot under it shows the same query run with \texttt{Ctrl+R} in the SQL Console of \texttt{tdm ui}, logged in as a \texttt{medical\_user}. Queries 6, 8, 13 and the last two are Q1, Q2, Q5, Q3 and Q4 of Section~\ref{sec:advsql}.
+
+\begin{enumerate}
+    \item Which EEG recordings are stored, with their technical metadata?
+\begin{minted}{postgresql}
+SELECT recording_id, patient_id, duration_s, sample_rate_hz,
+       n_channels, age_years
+FROM recording
+ORDER BY recording_id;
+\end{minted}
+\textit{Output:}
+\begin{minted}[fontsize=\scriptsize]{text}
+ recording_id | patient_id | duration_s | sample_rate_hz | n_channels | age_years
+--------------+------------+------------+----------------+------------+-----------
+            1 |          1 |   3600.000 |            256 |         23 |        11
+            2 |          1 |   3600.000 |            256 |         23 |        11
+            3 |          1 |   3600.000 |            256 |         23 |        11
+            4 |          2 |   3600.000 |            256 |         23 |        11
+            5 |          2 |   3600.000 |            256 |         23 |        11
+            6 |          3 |   3600.000 |            256 |         23 |        14
+            7 |          3 |   3600.000 |            256 |         23 |        14
+(7 rows)
+\end{minted}
+\par\noindent\textit{Screenshot:}\par\noindent\includegraphics[width=0.8\linewidth,height=10cm,keepaspectratio]{screens/queries/q01.png}
+    \item How many recordings does each patient have?
+\begin{minted}{postgresql}
+SELECT patient_id, COUNT(recording_id) AS total_recordings
+FROM recording
+GROUP BY patient_id
+ORDER BY total_recordings DESC;
+\end{minted}
+\textit{Output:}
+\begin{minted}[fontsize=\scriptsize]{text}
+ patient_id | total_recordings
+------------+------------------
+          1 |                3
+          3 |                2
+          2 |                2
+(3 rows)
+\end{minted}
+\par\noindent\textit{Screenshot:}\par\noindent\includegraphics[width=0.8\linewidth,height=10cm,keepaspectratio]{screens/queries/q02.png}
+    \item Which registered patients have no recording yet?
+\begin{minted}{postgresql}
+SELECT p.patient_id
+FROM patient p
+LEFT JOIN recording r ON p.patient_id = r.patient_id
+WHERE r.recording_id IS NULL;
+\end{minted}
+\textit{Output:}
+\begin{minted}[fontsize=\scriptsize]{text}
+ patient_id
+------------
+(0 rows)
+\end{minted}
+\par\noindent\textit{Screenshot:}\par\noindent\includegraphics[width=0.8\linewidth,height=10cm,keepaspectratio]{screens/queries/q03.png}
+    \item How many seizures were annotated in each recording?
+\begin{minted}{postgresql}
+SELECT r.recording_id, COUNT(s.seizure_id) AS seizure_count
+FROM recording r
+LEFT JOIN seizure_annotation s ON r.recording_id = s.recording_id
+GROUP BY r.recording_id
+ORDER BY seizure_count DESC;
+\end{minted}
+\textit{Output:}
+\begin{minted}[fontsize=\scriptsize]{text}
+ recording_id | seizure_count
+--------------+---------------
+            6 |             1
+            5 |             1
+            2 |             1
+            7 |             1
+            3 |             1
+            4 |             0
+            1 |             0
+(7 rows)
+\end{minted}
+\par\noindent\textit{Screenshot:}\par\noindent\includegraphics[width=0.8\linewidth,height=10cm,keepaspectratio]{screens/queries/q04.png}
+    \item How many seconds of seizure activity does each recording contain?
+\begin{minted}{postgresql}
+SELECT r.recording_id,
+       COALESCE(SUM(s.end_s - s.start_s), 0) AS total_seizure_duration_s
+FROM recording r
+LEFT JOIN seizure_annotation s ON r.recording_id = s.recording_id
+GROUP BY r.recording_id
+ORDER BY total_seizure_duration_s DESC;
+\end{minted}
+\textit{Output:}
+\begin{minted}[fontsize=\scriptsize]{text}
+ recording_id | total_seizure_duration_s
+--------------+--------------------------
+            5 |                   81.000
+            7 |                   65.000
+            6 |                   52.000
+            2 |                   40.000
+            3 |                   27.000
+            4 |                        0
+            1 |                        0
+(7 rows)
+\end{minted}
+\par\noindent\textit{Screenshot:}\par\noindent\includegraphics[width=0.8\linewidth,height=10cm,keepaspectratio]{screens/queries/q05.png}
+    \item How often do seizures occur per hour of recording?
+\begin{minted}{postgresql}
+SELECT r.recording_id, COUNT(s.seizure_id) AS seizure_count,
+       ROUND(COUNT(s.seizure_id) * 3600.0 / r.duration_s, 2) AS seizures_per_hour
+FROM recording r
+LEFT JOIN seizure_annotation s ON r.recording_id = s.recording_id
+WHERE r.duration_s > 0
+GROUP BY r.recording_id
+ORDER BY seizures_per_hour DESC;
+\end{minted}
+\textit{Output:}
+\begin{minted}[fontsize=\scriptsize]{text}
+ recording_id | seizure_count | seizures_per_hour
+--------------+---------------+-------------------
+            7 |             1 |              1.00
+            6 |             1 |              1.00
+            2 |             1 |              1.00
+            3 |             1 |              1.00
+            5 |             1 |              1.00
+            4 |             0 |              0.00
+            1 |             0 |              0.00
+(7 rows)
+\end{minted}
+\par\noindent\textit{Screenshot:}\par\noindent\includegraphics[width=0.8\linewidth,height=10cm,keepaspectratio]{screens/queries/q06.png}
+    \item How long does each individual seizure last?
+\begin{minted}{postgresql}
+SELECT seizure_id, recording_id, start_s, end_s,
+       end_s - start_s AS seizure_duration_s
+FROM seizure_annotation
+ORDER BY recording_id, start_s;
+\end{minted}
+\textit{Output:}
+\begin{minted}[fontsize=\scriptsize]{text}
+ seizure_id | recording_id | start_s  |  end_s   | seizure_duration_s
+------------+--------------+----------+----------+--------------------
+          1 |            2 | 2996.000 | 3036.000 |             40.000
+          2 |            3 | 1467.000 | 1494.000 |             27.000
+          3 |            5 | 2972.000 | 3053.000 |             81.000
+          4 |            6 |  362.000 |  414.000 |             52.000
+          5 |            7 |  731.000 |  796.000 |             65.000
+(5 rows)
+\end{minted}
+\par\noindent\textit{Screenshot:}\par\noindent\includegraphics[width=0.8\linewidth,height=10cm,keepaspectratio]{screens/queries/q07.png}
+    \item Which recordings contain no seizure (negative examples for training)?
+\begin{minted}{postgresql}
+SELECT r.recording_id, r.patient_id, r.duration_s, r.sample_rate_hz
+FROM recording r
+LEFT JOIN seizure_annotation s ON r.recording_id = s.recording_id
+WHERE s.seizure_id IS NULL;
+\end{minted}
+\textit{Output:}
+\begin{minted}[fontsize=\scriptsize]{text}
+ recording_id | patient_id | duration_s | sample_rate_hz
+--------------+------------+------------+----------------
+            4 |          2 |   3600.000 |            256
+            1 |          1 |   3600.000 |            256
+(2 rows)
+\end{minted}
+\par\noindent\textit{Screenshot:}\par\noindent\includegraphics[width=0.8\linewidth,height=10cm,keepaspectratio]{screens/queries/q08.png}
+    \item Which recordings contain at least one seizure (positive examples)?
+\begin{minted}{postgresql}
+SELECT DISTINCT r.recording_id, r.patient_id, r.duration_s
+FROM recording r
+JOIN seizure_annotation s ON r.recording_id = s.recording_id
+ORDER BY r.recording_id;
+\end{minted}
+\textit{Output:}
+\begin{minted}[fontsize=\scriptsize]{text}
+ recording_id | patient_id | duration_s
+--------------+------------+------------
+            2 |          1 |   3600.000
+            3 |          1 |   3600.000
+            5 |          2 |   3600.000
+            6 |          3 |   3600.000
+            7 |          3 |   3600.000
+(5 rows)
+\end{minted}
+\par\noindent\textit{Screenshot:}\par\noindent\includegraphics[width=0.8\linewidth,height=10cm,keepaspectratio]{screens/queries/q09.png}
+    \item What are the average, shortest and longest seizure durations?
+\begin{minted}{postgresql}
+SELECT AVG(end_s - start_s) AS average_seizure_duration_s,
+       MIN(end_s - start_s) AS shortest_seizure_s,
+       MAX(end_s - start_s) AS longest_seizure_s
+FROM seizure_annotation;
+\end{minted}
+\textit{Output:}
+\begin{minted}[fontsize=\scriptsize]{text}
+ average_seizure_duration_s | shortest_seizure_s | longest_seizure_s
+----------------------------+--------------------+-------------------
+        53.0000000000000000 |             27.000 |            81.000
+(1 row)
+\end{minted}
+\par\noindent\textit{Screenshot:}\par\noindent\includegraphics[width=0.8\linewidth,height=10cm,keepaspectratio]{screens/queries/q10.png}
+    \item How are recordings distributed across patient age groups?
+\begin{minted}{postgresql}
+SELECT CASE WHEN age_years < 18 THEN 'Under 18'
+            WHEN age_years < 40 THEN '18-39'
+            WHEN age_years < 65 THEN '40-64'
+            ELSE '65 and above' END AS age_group,
+       COUNT(recording_id) AS recording_count
+FROM recording
+WHERE age_years >= 0
+GROUP BY age_group
+ORDER BY MIN(age_years);
+\end{minted}
+\textit{Output:}
+\begin{minted}[fontsize=\scriptsize]{text}
+ age_group | recording_count
+-----------+-----------------
+ Under 18  |               7
+(1 row)
+\end{minted}
+\par\noindent\textit{Screenshot:}\par\noindent\includegraphics[width=0.8\linewidth,height=10cm,keepaspectratio]{screens/queries/q11.png}
+    \item How many recordings, and of what average length, exist for each sampling frequency?
+\begin{minted}{postgresql}
+SELECT sample_rate_hz, COUNT(recording_id) AS recording_count,
+       AVG(duration_s) AS average_duration_s
+FROM recording
+GROUP BY sample_rate_hz
+ORDER BY recording_count DESC;
+\end{minted}
+\textit{Output:}
+\begin{minted}[fontsize=\scriptsize]{text}
+ sample_rate_hz | recording_count |  average_duration_s
+----------------+-----------------+-----------------------
+            256 |               7 | 3600.0000000000000000
+(1 row)
+\end{minted}
+\par\noindent\textit{Screenshot:}\par\noindent\includegraphics[width=0.8\linewidth,height=10cm,keepaspectratio]{screens/queries/q12.png}
+    \item Are any seizure annotations invalid (negative start, end before start, or end after the recording)?
+\begin{minted}{postgresql}
+SELECT s.seizure_id, s.recording_id, s.start_s, s.end_s, r.duration_s
+FROM seizure_annotation s
+JOIN recording r ON s.recording_id = r.recording_id
+WHERE s.start_s < 0 OR s.end_s <= s.start_s OR s.end_s > r.duration_s;
+\end{minted}
+\textit{Output:}
+\begin{minted}[fontsize=\scriptsize]{text}
+ seizure_id | recording_id | start_s | end_s | duration_s
+------------+--------------+---------+-------+------------
+(0 rows)
+\end{minted}
+\par\noindent\textit{Screenshot:}\par\noindent\includegraphics[width=0.8\linewidth,height=10cm,keepaspectratio]{screens/queries/q13.png}
+    \item Are any recordings stored with invalid metadata?
+\begin{minted}{postgresql}
+SELECT recording_id, patient_id, duration_s, sample_rate_hz, n_channels
+FROM recording
+WHERE duration_s <= 0 OR sample_rate_hz <= 0 OR n_channels <= 0
+   OR sha256 IS NULL OR LENGTH(sha256) <> 64;
+\end{minted}
+\textit{Output:}
+\begin{minted}[fontsize=\scriptsize]{text}
+ recording_id | patient_id | duration_s | sample_rate_hz | n_channels
+--------------+------------+------------+----------------+------------
+(0 rows)
+\end{minted}
+\par\noindent\textit{Screenshot:}\par\noindent\includegraphics[width=0.8\linewidth,height=10cm,keepaspectratio]{screens/queries/q14.png}
+    \item Which seizures belong to each recording (one row per recording and seizure)?
+\begin{minted}{postgresql}
+SELECT r.recording_id, r.patient_id, r.duration_s, r.sample_rate_hz,
+       r.n_channels, r.age_years,
+       s.start_s AS seizure_start_s, s.end_s AS seizure_end_s
+FROM recording r
+LEFT JOIN seizure_annotation s ON r.recording_id = s.recording_id
+ORDER BY r.recording_id, s.start_s;
+\end{minted}
+\textit{Output:}
+\begin{minted}[fontsize=\scriptsize]{text}
+ recording_id | patient_id | duration_s | sample_rate_hz | n_channels | age_years | seizure_start_s | seizure_end_s
+--------------+------------+------------+----------------+------------+-----------+-----------------+---------------
+            1 |          1 |   3600.000 |            256 |         23 |        11 |                 |
+            2 |          1 |   3600.000 |            256 |         23 |        11 |        2996.000 |      3036.000
+            3 |          1 |   3600.000 |            256 |         23 |        11 |        1467.000 |      1494.000
+            4 |          2 |   3600.000 |            256 |         23 |        11 |                 |
+            5 |          2 |   3600.000 |            256 |         23 |        11 |        2972.000 |      3053.000
+            6 |          3 |   3600.000 |            256 |         23 |        14 |         362.000 |       414.000
+            7 |          3 |   3600.000 |            256 |         23 |        14 |         731.000 |       796.000
+(7 rows)
+\end{minted}
+\par\noindent\textit{Screenshot:}\par\noindent\includegraphics[width=0.8\linewidth,height=10cm,keepaspectratio]{screens/queries/q15.png}
+    \item What share of each patient's recorded time is seizure activity?
+\begin{minted}{postgresql}
+WITH seizure_per_recording AS (
+    SELECT recording_id,
+           SUM(end_s - start_s) AS seizure_s
+    FROM seizure_annotation
+    GROUP BY recording_id
+),
+per_patient AS (
+    SELECT r.patient_id,
+           SUM(r.duration_s) AS recorded_s,
+           COALESCE(SUM(s.seizure_s), 0) AS seizure_s
+    FROM recording r
+    LEFT JOIN seizure_per_recording s
+           ON s.recording_id = r.recording_id
+    GROUP BY r.patient_id
+)
+SELECT patient_id,
+       ROUND(recorded_s / 3600.0, 1) AS recorded_h,
+       seizure_s,
+       ROUND(100.0 * seizure_s / recorded_s, 3)
+           AS seizure_pct
+FROM per_patient
+ORDER BY seizure_pct DESC;
+\end{minted}
+\textit{Output:}
+\begin{minted}[fontsize=\scriptsize]{text}
+ patient_id | recorded_h | seizure_s | seizure_pct
+------------+------------+-----------+-------------
+          3 |        2.0 |   117.000 |       1.625
+          2 |        2.0 |    81.000 |       1.125
+          1 |        3.0 |    67.000 |       0.620
+(3 rows)
+\end{minted}
+\par\noindent\textit{Screenshot:}\par\noindent\includegraphics[width=0.8\linewidth,height=10cm,keepaspectratio]{screens/queries/q16.png}
+    \item How much time separates consecutive seizures in the same recording?
+\begin{minted}{postgresql}
+SELECT recording_id, seizure_id, start_s, end_s,
+       start_s - LAG(end_s) OVER (
+           PARTITION BY recording_id
+           ORDER BY start_s
+       ) AS gap_since_previous_s
+FROM seizure_annotation
+ORDER BY recording_id, start_s;
+\end{minted}
+\textit{Output:}
+\begin{minted}[fontsize=\scriptsize]{text}
+ recording_id | seizure_id | start_s  |  end_s   | gap_since_previous_s
+--------------+------------+----------+----------+----------------------
+            2 |          1 | 2996.000 | 3036.000 |
+            3 |          2 | 1467.000 | 1494.000 |
+            5 |          3 | 2972.000 | 3053.000 |
+            6 |          4 |  362.000 |  414.000 |
+            7 |          5 |  731.000 |  796.000 |
+(5 rows)
+\end{minted}
+\par\noindent\textit{Screenshot:}\par\noindent\includegraphics[width=0.8\linewidth,height=10cm,keepaspectratio]{screens/queries/q17.png}
+\end{enumerate}
+
+%% ---------------------------------------------------------------------
+\section{Development Evidence Log}
+% Guideline (App. D): at least one entry per week from Session 2 to
+% submission; columns Week | Date | Work completed | Member(s) | Evidence link.
+% TODO: add the Google Doc link to the two Google Doc entries and give the instructor access.
+Code entries link to the first commit of that day in the repository, \href{https://github.com/IronMax03/trainingDataManager}{\texttt{github.com/IronMax03/trainingDataManager}}, where each commit carries its date and author.
+Report entries are dated by the version history of the shared \href{https://docs.google.com/document/d/1AqeZmTFm0V2GCdSOdfJPA94HqO7pzgICEkBwm-V8Xkw/edit?tab=t.0}{\texttt{Google Doc}}.
+
+\begin{center}
+\includegraphics[width=0.85\linewidth]{github_codefrequency.png}\\[2pt]
+{\footnotesize GitHub activity of the repository (Insights $\to$ Code frequency): lines added (green) and deleted (red) per week, from the week of 9 November to the week of 14 December 2026.}
+\end{center}
+\begin{longtable}{|l|>{\raggedright\arraybackslash}p{6cm}|>{\raggedright\arraybackslash}p{2.8cm}|>{\raggedright\arraybackslash}p{1.8cm}|}
+    \hline
+    \textbf{Date} & \textbf{Work completed} & \textbf{Member(s)} & \textbf{Evidence link} \\ \hline
+    \endhead
+    2026-11-1 & Initial commit; adding requirements sheet & Maximilien Notz & \href{https://github.com/IronMax03/trainingDataManager/commit/78c8f27}{\texttt{78c8f27}} \\ \hline
+    2026-11-10 & Adding README.md & Adilbek Zhaksygeldi & \href{https://github.com/IronMax03/trainingDataManager/commit/e631ea4}{\texttt{e631ea4}} \\ \hline
+    2026-11-11 & complete the requirement sheet.; Update REQUIRENTS.md & Maximilien Notz & \href{https://github.com/IronMax03/trainingDataManager/commit/d5975fe}{\texttt{d5975fe}} \\ \hline
+    2026-11-15 & adding a small dataset for testing; adding missing file inside test database & Maximilien Notz & \href{https://github.com/IronMax03/trainingDataManager/commit/bc48583}{\texttt{bc48583}} \\ \hline
+    2026-11-16 & implementing basic import and export for .edf files; remove macOS file system hidden files (.DS\_Store) & Maximilien Notz & \href{https://github.com/IronMax03/trainingDataManager/commit/6a1471d}{\texttt{6a1471d}} \\ \hline
+    2026-11-17 & adding bug report template & Maximilien Notz & \href{https://github.com/IronMax03/trainingDataManager/commit/bf42ed3}{\texttt{bf42ed3}} \\ \hline
+    2026-11-17 & found business questions & Daphne Defne Baggio & Google Doc \\ \hline
+    2026-11-18 & restructuring DataProcessing.py, adding configs and tests for the same file; adding files configs and test files & Maximilien Notz & \href{https://github.com/IronMax03/trainingDataManager/commit/b3a69da}{\texttt{b3a69da}} \\ \hline
+    2026-11-19 & adding a python script to test the server connection (src/CheckConection.py); adding instruction in README and a requirement file (requirements.txt) & Maximilien Notz & \href{https://github.com/IronMax03/trainingDataManager/commit/0929386}{\texttt{0929386}} \\ \hline
+    2026-11-20 & CLI step 1: project setup, test database and GitHub test runs; CLI step 2: interactive shell and login; CLI step 3: SQL queries and transactions & Adilbek Zhaksygeldi & \href{https://github.com/IronMax03/trainingDataManager/commit/01619c6}{\texttt{01619c6}} \\ \hline
+    2026-11-21 & CLI step 4: user management; CLI step 5: add patients with encrypted personal data; Add a short overview of the CLI (docs/cli.md) & Adilbek Zhaksygeldi & \href{https://github.com/IronMax03/trainingDataManager/commit/ed9248e}{\texttt{ed9248e}} \\ \hline
+    2026-11-26 & adding a read-only YAML config loader (src/config\_manager.py) and its tests; DataProcessor now loads its config with ConfigManager; adding dependencies and setting up connection; small file structure changes; file structure fix; Implementing interface with read capability & Maximilien Notz & \href{https://github.com/IronMax03/trainingDataManager/commit/003d798}{\texttt{003d798}} \\ \hline
+    2026-11-28 & Add DefaultPreprocess to split signals into fixed windows per record; Use bare-name imports in src/utils and add it to pytest pythonpath; Add DataProcessor.preprocess to save windowed signals as .npy; Add Interface.addPatient to upload signals to Hugging Face; Keep duplicate EDF channel labels instead of overwriting them; Remove dead .seizure suffix check in \_import\_signals; Use the EDF file name as record\_id & Maximilien Notz & \href{https://github.com/IronMax03/trainingDataManager/commit/714b9ae}{\texttt{714b9ae}} \\ \hline
+    2026-11-29 & Fix \_import\_signals return type annotation (List[pl.DataFrame]); Run CheckSetup checks only when executed as a script & Maximilien Notz & \href{https://github.com/IronMax03/trainingDataManager/commit/6655052}{\texttt{6655052}} \\ \hline
+    2026-12-01 & remove old file & Maximilien Notz & \href{https://github.com/IronMax03/trainingDataManager/commit/12633ba}{\texttt{12633ba}} \\ \hline
+    2026-12-02 & Made sql queries solving business question & Daphne Defne Baggio & Google Doc \\ \hline
+    2026-12-09 & Create the report document and structure & Daphne Defne Baggio & Google Doc \\ \hline
+    2026-12-11 & Add Hugging Face publish, dataset card, .npy delete and seizure labels & Maximilien Notz & \href{https://github.com/IronMax03/trainingDataManager/commit/144cf38}{\texttt{144cf38}} \\ \hline
+    2026-12-12 & Created a query catalogue along with business questions & Daphne Defne Baggio & Google Doc \\ \hline
+    2026-12-13 & CLI steps 6-8: recordings, .npy files and downloads & Adilbek Zhaksygeldi & \href{https://github.com/IronMax03/trainingDataManager/commit/c3b72d9}{\texttt{c3b72d9}} \\ \hline
+    2026-12-14 & Merge remote-tracking branch 'origin/main' into postgre\_sql\_integration; Add sql/01\_create.sql: tables and constraints; Add window\_label view: 1 s windows labeled seizure / no seizure; Add sql/02\_roles.sql and build the test database from sql/01-03; Add sample data, UPDATE and DELETE scripts; Document database setup order and tick finished SQL requirements; adding more tests; Merge branch 'postgre\_sql\_integration' & Maximilien Notz & \href{https://github.com/IronMax03/trainingDataManager/commit/75c69bc}{\texttt{75c69bc}} \\ \hline
+    2026-12-16 & Make CLI recordings compatible with EEG preprocessing; Remove unused legacy recording ID support; Add an interactive terminal UI alongside the existing tdm prompt & Adilbek Zhaksygeldi & \href{https://github.com/IronMax03/trainingDataManager/commit/241c029}{\texttt{241c029}} \\ \hline
+    2026-12-17 & Made a latex file for the final version of the report. & Maximilien Notz & \href{https://github.com/IronMax03/trainingDataManager/commit/ccef7b7}{\texttt{ccef7b7}} \\ \hline
+\end{longtable}
+
+%% ---------------------------------------------------------------------
+\section{Contribution Statement}
+% Built from the commit history and Appendix D. TODO: each member checks their line, adds their report sections, and signs.
+{\small
+\begin{longtable}{|>{\raggedright\arraybackslash}p{3.4cm}|>{\raggedright\arraybackslash}p{11.6cm}|}
+    \hline
+    \textbf{Member} & \textbf{Contribution} \\ \hline
+    \endhead
+    Maximilien Notz     & Requirements sheet, backend code and tools. \\ \hline
+    Adilbek Zhaksygeldi & CI, Interface and backend code. \\ \hline
+    Daphne Defne Baggio & Documentation, report and sql queries. \\ \hline
+\end{longtable}
+}
+
+\noindent We confirm that this statement describes our contributions.
+
+\vspace{1cm}
+\noindent\begin{tabular}{p{4.8cm}p{4.8cm}p{4.8cm}}
+    \rule{4.5cm}{0.4pt} & \rule{4.5cm}{0.4pt} & \rule{4.5cm}{0.4pt} \\
+    Maximilien Notz & Adilbek Zhaksygeldi & Daphne Defne Baggio \\
+\end{tabular}
+
+%% ---------------------------------------------------------------------
+\section{AI Use Declaration}
+% Guideline (App. F): which tools were used, for what, and how the output was checked.
+\textbf{Claude Code} (Anthropic) was used for code reviews and test coverage.
+Every change runs the automated tests (\texttt{pytest}) on GitHub, and the tests
+build the database from \texttt{sql/01}--\texttt{03}, so a reviewed change is only
+kept if the tests pass. Each change was read by its author before it was committed.
+
+\textbf{Claude} was used to speed up the \LaTeX{} formatting of the final report,
+its tables and the ERD diagram. We checked the tables and the ERD against
+\texttt{sql/01\_create.sql} and the data dictionary, and every query output in the
+report is copied from \texttt{psql}.
+
+
+\end{appendices}
+
+\end{document}

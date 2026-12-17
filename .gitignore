@@ -1,3 +1,10 @@
+# Latex compilation files
+*.aux
+*.out
+*.fls
+*.fdb_latexmk
+_minted
+
 # ignore parquet files
 *.parquet
 
